@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useStore } from "../../store/wsStore";
+import { useChatUiStore } from "../../store/chatUiStore";
 import Markdown from "../../components/Markdown";
 import { splitStreaming } from "./streamSplit";
 import MessageTurnFrame from "./MessageTurnFrame";
@@ -51,7 +52,13 @@ function useLiveDisplayState() {
   return useLiveVisibility();
 }
 
-function LiveExtraPreview({ live }: { live: LiveTransportState }) {
+function LiveExtraPreview({
+  live,
+  showReasoning,
+}: {
+  live: LiveTransportState;
+  showReasoning: boolean;
+}) {
   return (
     <>
       {live.activityFlow && (
@@ -85,7 +92,7 @@ function LiveExtraPreview({ live }: { live: LiveTransportState }) {
           <span className="tool-spinner" aria-hidden="true" />
         </div>
       )}
-      {live.reasoning && !live.streaming && (
+      {showReasoning && live.reasoning && !live.streaming && (
         <div className="chat-process-preview-row kind-thought is-live">
           <span className="chat-process-preview-icon" aria-hidden="true">
             <MessageSquare size={15} strokeWidth={2} />
@@ -109,7 +116,12 @@ export default function LiveZone() {
   const reasoningOriginals = useStore((s) => s.chat_reasoning_originals);
   const wsTurnParts = useStore((s) => s.chat_turn_parts);
   const mcpServers = useStore((s) => s.mcp_servers);
-  const live = useLiveDisplayState();
+  const showReasoning = useChatUiStore((s) => s.showReasoning);
+  const liveRaw = useLiveDisplayState();
+  const live = useMemo(
+    () => (showReasoning ? liveRaw : { ...liveRaw, reasoning: null }),
+    [liveRaw, showReasoning],
+  );
   const { chatBusy, streaming, reasoning, toolRunning, toolPending, compressing, activityFlow } =
     live;
   const elapsedMs = useLiveTurnElapsed(chatBusy);
@@ -120,30 +132,47 @@ export default function LiveZone() {
   );
 
   const processParts = useMemo(
-    () => resolveLiveProcessParts(wsTurnParts, chatLines, outputs, reasoningOriginals, live),
-    [wsTurnParts, chatLines, outputs, reasoningOriginals, live],
+    () =>
+      resolveLiveProcessParts(
+        wsTurnParts,
+        chatLines,
+        outputs,
+        reasoningOriginals,
+        liveRaw,
+      ),
+    [wsTurnParts, chatLines, outputs, reasoningOriginals, liveRaw],
+  );
+  const visibleProcessParts = useMemo(
+    () =>
+      showReasoning
+        ? processParts
+        : processParts.filter((p) => p.kind !== "reasoning"),
+    [processParts, showReasoning],
   );
 
   const steps = useMemo(() => {
-    const base = partsToDisplaySteps(processParts, mcpPrefixes);
+    const base = partsToDisplaySteps(visibleProcessParts, mcpPrefixes);
     return decorateLiveDisplaySteps(base, live);
-  }, [processParts, mcpPrefixes, live]);
+  }, [visibleProcessParts, mcpPrefixes, live]);
 
-  const stats = useMemo(() => partsProcessStats(processParts), [processParts]);
-  const hasActiveProcess = isLiveProcessActive(processParts, live);
+  const stats = useMemo(
+    () => partsProcessStats(visibleProcessParts),
+    [visibleProcessParts],
+  );
+  const hasActiveProcess = isLiveProcessActive(visibleProcessParts, live);
   const headerCandidate = useMemo(
     () =>
       resolveLiveHeaderCandidate(
-        processParts,
+        visibleProcessParts,
         live,
         elapsedMs,
         mcpPrefixes,
         !hasActiveProcess,
       ),
-    [processParts, live, elapsedMs, mcpPrefixes, hasActiveProcess],
+    [visibleProcessParts, live, elapsedMs, mcpPrefixes, hasActiveProcess],
   );
   const stableHeader = useStableLiveHeader(headerCandidate, hasActiveProcess);
-  const hasProcess = liveHasProcessPanel(processParts, live);
+  const hasProcess = liveHasProcessPanel(visibleProcessParts, live);
 
   const showStreamingAnswer = useTrailingAnswerRelease(hasActiveProcess, streaming, chatBusy);
   const thinkingOnly =
@@ -175,7 +204,7 @@ export default function LiveZone() {
             defaultCollapsed
             variant="live"
             isLiveProgress={hasActiveProcess || chatBusy}
-            extraExpanded={<LiveExtraPreview live={live} />}
+            extraExpanded={<LiveExtraPreview live={live} showReasoning={showReasoning} />}
           />
         )}
 
@@ -184,7 +213,7 @@ export default function LiveZone() {
         {!streaming && reasoning && (
           <div className="message-turn-body-inner chat-streaming-reasoning" aria-live="polite">
             <span className="chat-turn-plain streaming-plain reasoning-live">{reasoning}</span>
-            <span className="reasoning-cursor" aria-hidden="true" />
+            <span className="stream-caret" aria-hidden="true" />
           </div>
         )}
 
@@ -202,7 +231,7 @@ export default function LiveZone() {
 function StreamingReply({ text }: { text: string }) {
   const { stable, unstable } = splitStreaming(text);
   return (
-    <div className="message-turn-body-inner chat-streaming-reply">
+    <div className="message-turn-body-inner chat-streaming-reply is-streaming">
       {stable && (
         <Markdown variant="turn" streaming={false}>
           {stable}
@@ -211,11 +240,11 @@ function StreamingReply({ text }: { text: string }) {
       {unstable ? (
         <div className="streaming-tail">
           {stable && <span className="streaming-tail-br" />}
-          <span className="chat-turn-plain streaming-plain">{unstable}</span>
-          <span className="reasoning-cursor" aria-hidden="true" />
+          <span className="chat-turn-plain streaming-plain stream-shimmer">{unstable}</span>
+          <span className="stream-caret" aria-hidden="true" />
         </div>
       ) : (
-        stable && <span className="reasoning-cursor" aria-hidden="true" />
+        stable && <span className="stream-caret" aria-hidden="true" />
       )}
     </div>
   );

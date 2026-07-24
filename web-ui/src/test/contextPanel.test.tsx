@@ -39,7 +39,7 @@ describe("SkillFrontmatter", () => {
 
   it("renders description, always-on badge, skills/tools as chips", () => {
     const sk: SkillBlock = {
-      name: "github-ops-tone",
+      name: "gh-cli",
       tokens: 120,
       body: "...",
       description: "Secretary tone for all chat replies",

@@ -164,9 +164,7 @@ export interface WebSnapshot {
   llm_model: string;
   llm_profile: string | null;
   llm_profile_options: LlmProfileOption[];
-  github_ok: boolean;
   llm_ok: boolean;
-  github_latency_ms: number | null;
   llm_latency_ms: number | null;
   mcp_servers: McpServerStatus[];
   auto_approve_mutations: boolean;

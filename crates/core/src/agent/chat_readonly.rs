@@ -22,8 +22,6 @@ use crate::agent::web_fetch_tool;
 use crate::config::{BashToolConfig, Config, PythonToolConfig};
 use crate::engine::SkillRegistry;
 use crate::error::{CoworkerError, Result};
-use crate::github::helpers::{gh_tool, gh_tool_with_retry, read_resource};
-use crate::github::GithubHarness;
 use crate::llm::LlmClient;
 use crate::llm::LlmTurnMessage;
 use crate::mcp::McpPool;
@@ -51,9 +49,18 @@ pub(crate) struct ReadonlyToolOutcome {
     pub(crate) awaiting_user: Option<AskUserPause>,
 }
 
+pub(crate) const GITHUB_HARNESS_REMOVED: &str =
+    "GitHub harness removed; use gh-cli skill via bash_run";
+
+pub(crate) fn is_legacy_github_harness_tool(name: &str) -> bool {
+    name.starts_with("pr_")
+        || name.starts_with("ci_")
+        || name.starts_with("issue_")
+        || matches!(name, "tool_list_category")
+}
+
 pub(crate) struct ReadonlyToolHarness {
     pub(crate) store: Arc<dyn Store>,
-    pub(crate) github: Arc<GithubHarness>,
     pub(crate) mcp: Arc<McpPool>,
     pub(crate) discovery: Arc<Mutex<ChatDiscoveryState>>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
@@ -79,7 +86,6 @@ pub(crate) async fn execute_readonly_tools_parallel(
     let futures = calls.into_iter().map(|call| {
         let harness = ReadonlyToolHarness {
             store: Arc::clone(&harness.store),
-            github: Arc::clone(&harness.github),
             mcp: Arc::clone(&harness.mcp),
             discovery: Arc::clone(&harness.discovery),
             cancel: harness.cancel.clone(),
@@ -314,7 +320,6 @@ async fn execute_readonly_tool_with_heartbeat(
     let discovery = Arc::clone(discovery);
     let mut tool_fut = Box::pin(execute_readonly_tool(
         harness.store,
-        harness.github,
         harness.mcp,
         &discovery,
         ctx,
@@ -391,7 +396,6 @@ pub(crate) fn format_tool_progress_detail(
 
 async fn execute_readonly_tool(
     store: Arc<dyn Store>,
-    github: Arc<GithubHarness>,
     mcp: Arc<McpPool>,
     discovery: &Arc<Mutex<ChatDiscoveryState>>,
     ctx: ReadonlyToolContext<'_>,
@@ -462,11 +466,7 @@ async fn execute_readonly_tool(
         {
             return Ok(ReadonlyToolExecuteResult::Output(cached));
         }
-        let text = if mcp.has_servers() {
-            crate::mcp::federated_tool_list(mcp.as_ref()).await
-        } else {
-            gh_tool(github.as_ref(), "tool_list", json!({})).await?
-        };
+        let text = crate::mcp::federated_tool_list(mcp.as_ref()).await;
         discovery.lock().await.store_tool_list(text.clone());
         return Ok(ReadonlyToolExecuteResult::Output(text));
     }
@@ -483,15 +483,7 @@ async fn execute_readonly_tool(
                 )
             })?;
         let limit = tool_args.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
-        let text = if mcp.has_servers() {
-            crate::mcp::federated_tool_search(mcp.as_ref(), query, limit).await?
-        } else {
-            let mut args = json!({ "query": query });
-            if let Some(limit) = tool_args.get("limit") {
-                args["limit"] = limit.clone();
-            }
-            gh_tool(github.as_ref(), "tool_search", args).await?
-        };
+        let text = crate::mcp::federated_tool_search(mcp.as_ref(), query, limit).await?;
         return Ok(ReadonlyToolExecuteResult::Output(text));
     }
     if tool_name == "tool_describe" {
@@ -506,11 +498,7 @@ async fn execute_readonly_tool(
                     "Pass exact tool name from tool_search",
                 )
             })?;
-        let text = if mcp.has_servers() {
-            crate::mcp::federated_tool_describe(mcp.as_ref(), name).await?
-        } else {
-            gh_tool(github.as_ref(), "tool_describe", json!({ "name": name })).await?
-        };
+        let text = crate::mcp::federated_tool_describe(mcp.as_ref(), name).await?;
         return Ok(ReadonlyToolExecuteResult::Output(text));
     }
     if mcp.is_mcp_tool_async(tool_name).await {
@@ -520,25 +508,6 @@ async fn execute_readonly_tool(
         ));
     }
     Ok(ReadonlyToolExecuteResult::Output(match tool_name {
-        "tool_list_category" => {
-            let category = tool_args
-                .get("category")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    agent_validation_error(
-                        "tool_list_category",
-                        "TOOL_MISSING_ARG",
-                        "tool_list_category needs category",
-                        "Pass category from tool_list",
-                    )
-                })?;
-            gh_tool(
-                github.as_ref(),
-                "tool_list_category",
-                json!({ "category": category }),
-            )
-            .await?
-        }
         "resource_read" => {
             let uri = tool_args
                 .get("uri")
@@ -548,13 +517,13 @@ async fn execute_readonly_tool(
                         "resource_read",
                         "TOOL_MISSING_ARG",
                         "resource_read needs uri",
-                        "Use github://, pr://, or mcp+{server}:// URI from tool_describe",
+                        "Use mcp+{server}:// URI from tool_describe",
                     )
                 })?;
             if uri.starts_with("mcp+") {
                 mcp.read_federated_resource(uri, ctx.cancel.clone()).await?
             } else {
-                read_resource(github.as_ref(), uri).await?
+                return Err(CoworkerError::Workflow(GITHUB_HARNESS_REMOVED.into()));
             }
         }
         "skill_load" => {
@@ -604,13 +573,10 @@ async fn execute_readonly_tool(
             }
             if mcp.is_mcp_tool_async(name).await {
                 mcp.call_global_tool(name, args, ctx.cancel.clone()).await?
+            } else if is_legacy_github_harness_tool(name) {
+                return Err(CoworkerError::Workflow(GITHUB_HARNESS_REMOVED.into()));
             } else {
-                gh_tool(
-                    github.as_ref(),
-                    "tool_call",
-                    json!({ "name": name, "args": args }),
-                )
-                .await?
+                return Err(CoworkerError::Workflow(format!("unknown tool {name:?}")));
             }
         }
         other if is_mutating_tool(other) => {
@@ -618,7 +584,12 @@ async fn execute_readonly_tool(
                 "{other} is mutating — use approval action"
             )));
         }
-        other => gh_tool_with_retry(github.as_ref(), other, tool_args).await?,
+        other if is_legacy_github_harness_tool(other) => {
+            return Err(CoworkerError::Workflow(GITHUB_HARNESS_REMOVED.into()));
+        }
+        other => {
+            return Err(CoworkerError::Workflow(format!("unknown tool {other:?}")));
+        }
     }))
 }
 

@@ -19,8 +19,6 @@ pub struct Config {
     #[serde(default, rename = "llm", deserialize_with = "deserialize_llm_profiles")]
     pub llm_profiles: HashMap<String, LlmConfig>,
     #[serde(default)]
-    pub github: GithubConfig,
-    #[serde(default)]
     pub storage: StorageConfig,
     #[serde(default)]
     pub policy: PolicyConfig,
@@ -228,28 +226,6 @@ fn default_max_log_pages() -> u32 {
     8
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct GithubConfig {
-    /// GitHub CLI binary (default `gh`).
-    #[serde(default = "default_gh_command")]
-    pub gh_command: String,
-    #[serde(default)]
-    pub env: HashMap<String, String>,
-    /// Default tool RPC timeout in seconds (default 120).
-    #[serde(default = "default_mcp_timeout_secs")]
-    pub timeout_secs: u64,
-    #[serde(default)]
-    pub tool_timeouts: HashMap<String, u64>,
-}
-
-fn default_gh_command() -> String {
-    "gh".into()
-}
-
-fn default_mcp_timeout_secs() -> u64 {
-    120
-}
-
 /// Third-party MCP server federation (`mcp.servers[]`).
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct McpConfig {
@@ -269,6 +245,10 @@ pub struct McpDefaults {
     pub startup: McpStartup,
     #[serde(default = "default_mcp_max_output_chars")]
     pub max_output_chars: usize,
+}
+
+fn default_mcp_timeout_secs() -> u64 {
+    120
 }
 
 fn default_mcp_max_output_chars() -> usize {
@@ -365,17 +345,6 @@ pub enum McpMutatingPolicy {
     Deny,
     Required,
     Auto,
-}
-
-impl Default for GithubConfig {
-    fn default() -> Self {
-        Self {
-            gh_command: default_gh_command(),
-            env: HashMap::new(),
-            timeout_secs: default_mcp_timeout_secs(),
-            tool_timeouts: HashMap::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1003,7 +972,6 @@ impl Config {
                 e
             }
         })?;
-        cfg.resolve_env_in_github();
         cfg.resolve_env_in_mcp();
         cfg.resolve_env_in_llm();
         if let Some(name) = Config::read_llm_profile_sidecar(path) {
@@ -1015,7 +983,6 @@ impl Config {
 
     pub fn load_from_str(raw: &str) -> Result<Self> {
         let mut cfg = parse_config_yaml(raw)?;
-        cfg.resolve_env_in_github();
         cfg.resolve_env_in_mcp();
         cfg.resolve_env_in_llm();
         cfg.finalize()?;
@@ -1137,10 +1104,6 @@ impl Config {
         expand_tilde(&self.storage.path)
     }
 
-    fn resolve_env_in_github(&mut self) {
-        resolve_env_map(&mut self.github.env);
-    }
-
     fn resolve_env_in_mcp(&mut self) {
         for server in &mut self.mcp.servers {
             resolve_env_map(&mut server.env);
@@ -1197,20 +1160,6 @@ mod tests {
     fn expand_home() {
         let p = expand_tilde("~/foo");
         assert!(p.to_string_lossy().contains("foo"));
-    }
-
-    #[test]
-    fn chat_github_probe_tools_in_catalog() {
-        use crate::agent::tool_catalog::ToolCatalog;
-        use crate::github::helpers::chat_github_probe_tools;
-
-        let cat = ToolCatalog::new();
-        for tool in chat_github_probe_tools() {
-            assert!(
-                cat.is_known_chat_tool(tool),
-                "CHAT_GITHUB_TOOLS probe missing from catalog: {tool}"
-            );
-        }
     }
 
     #[test]
@@ -1313,7 +1262,6 @@ llm:
   context_limit: 64000
 "#;
         let cfg = Config::load_from_str(yaml).unwrap();
-        assert_eq!(cfg.github.gh_command, "gh");
         assert_eq!(cfg.storage.backend, StorageBackend::Json);
         assert_eq!(cfg.storage.path, "./data");
     }
@@ -1360,12 +1308,12 @@ mcp:
     - id: slack
       transport: stdio
       command: npx
-      skills: [slack-ops, github-ops-tone]
+      skills: [slack-ops, gh-cli]
 "#;
         let cfg = Config::load_from_str(yaml).expect("parse");
         assert_eq!(
             cfg.mcp.servers[0].skills,
-            vec!["slack-ops", "github-ops-tone"]
+            vec!["slack-ops", "gh-cli"]
         );
     }
 

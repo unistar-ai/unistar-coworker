@@ -1,4 +1,4 @@
-//! Core harness: config, store, LLM, GitHub, MCP, agent, engine, app state.
+//! Core harness: config, store, LLM, MCP, agent, engine, app state.
 
 pub mod agent;
 pub mod app;
@@ -8,7 +8,6 @@ pub mod diagnostics;
 pub mod engine;
 pub mod error;
 pub mod exit_codes;
-pub mod github;
 pub mod llm;
 pub mod logging;
 pub mod mcp;

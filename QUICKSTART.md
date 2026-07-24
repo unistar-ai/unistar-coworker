@@ -28,7 +28,7 @@ Full docs: [README.md](README.md) · Docker details: [docs/docker.md](docs/docke
 10. Prefer naming `owner/repo` or pasting a PR URL; if you omit it, the agent will **ask** which repository to use (it will not guess).
 11. Try: `./unistar-coworker chat --once "Summarize open PRs in owner/repo"`  
     Or: `./unistar-coworker chat --once "triage https://github.com/owner/repo/pull/42"`  
-    CLI report: `./unistar-coworker report ci --repo owner/repo`
+    GitHub ops: load `gh-cli` skill, then `bash_run` with `gh`
 12. Read `coworker.example.yaml` or [coworker.minimal.yaml](./coworker.minimal.yaml) for advanced settings.
 
 ---

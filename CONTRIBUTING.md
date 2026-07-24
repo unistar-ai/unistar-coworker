@@ -80,7 +80,7 @@ Summarized from [AGENTS.md](./AGENTS.md):
 - **Rust 2021**, `tokio` async, `thiserror` / `anyhow` for errors.
 - Unit tests live next to modules; use `acme/widget` and synthetic JSON.
 - Mutating GitHub/MCP tools stay behind approval unless config explicitly opts out.
-- New chat tools: update `skills/_base/TOOLS.md`, `tool_catalog.rs`, and tests together.
+- New chat tools: update `tool_catalog.rs` and tests together (see [`docs/tools.md`](./docs/tools.md)).
 
 ## Documentation
 

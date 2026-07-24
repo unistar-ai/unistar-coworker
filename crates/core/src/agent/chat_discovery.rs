@@ -19,12 +19,7 @@ pub struct ChatDiscoveryState {
 /// Legacy alias — file basics are in `PRELOAD_NATIVE_TOOLS`; nothing extra to warm at cold start.
 pub const PINNED_WARM_TOOLS: &[&str] = &[];
 
-const PR_TASK_WARM_TOOLS: &[&str] = &[
-    "pr_get_overview",
-    "pr_list_changed_files",
-    "pr_get_diff",
-    "pr_get_ci_snapshot",
-];
+const PR_TASK_WARM_TOOLS: &[&str] = &[];
 
 impl Default for ChatDiscoveryState {
     fn default() -> Self {
@@ -67,19 +62,13 @@ impl ChatDiscoveryState {
         state
     }
 
-    /// Warm PR/CI harness tools when the user message looks like a GitHub PR task.
+    /// Warm gh-cli when the user message looks like a GitHub PR task.
     pub fn apply_github_pr_bootstrap(state: &mut Self, user_message: &str) {
         if !message_looks_like_pr_task(user_message) {
             return;
         }
-        if let Some(skill) = state.skill_registry.get("pr-review").cloned() {
+        if let Some(skill) = state.skill_registry.get("gh-cli").cloned() {
             state.warm_skill_tools(&skill);
-        }
-        let lower = user_message.to_ascii_lowercase();
-        if lower.contains("ci") || lower.contains("failing") || lower.contains("check") {
-            if let Some(skill) = state.skill_registry.get("ci-triage").cloned() {
-                state.warm_skill_tools(&skill);
-            }
         }
         for tool in PR_TASK_WARM_TOOLS {
             state.warm_tool(tool);
@@ -290,34 +279,34 @@ mod tests {
         let mut state = ChatDiscoveryState::new();
         state.warm_tool("tool_search");
         assert!(state.warmed_tools.is_empty());
-        state.warm_tool("pr_get_overview");
-        assert!(state.warmed_tools.contains("pr_get_overview"));
+        state.warm_tool("store_list_pending_approvals");
+        assert!(state.warmed_tools.contains("store_list_pending_approvals"));
     }
 
     #[test]
     fn bootstrap_warms_skill_tools() {
         use crate::engine::SkillRegistry;
         let registry = SkillRegistry::from_skills(vec![SkillSpec {
-            name: "ci-triage".into(),
+            name: "gh-cli".into(),
             description: String::new(),
             body: String::new(),
             skill_refs: vec![],
-            tool_refs: vec!["ci_get_failure_digest".into()],
+            tool_refs: vec!["bash_run".into()],
             always_load: false,
             ..Default::default()
         }]);
         let skills = vec![SkillSpec {
-            name: "ci-triage".into(),
+            name: "gh-cli".into(),
             description: String::new(),
             body: String::new(),
             skill_refs: vec![],
-            tool_refs: vec!["ci_get_failure_digest".into()],
+            tool_refs: vec!["bash_run".into()],
             always_load: false,
             ..Default::default()
         }];
         let state =
             ChatDiscoveryState::with_bootstrap("Why is CI failing on PR #42?", registry, &skills);
-        assert!(state.warmed_tools.contains("ci_get_failure_digest"));
+        assert!(state.loaded_skills.contains("gh-cli"));
         assert!(!state.warmed_tools.contains("read_file"));
     }
 
@@ -334,7 +323,7 @@ mod tests {
     fn loaded_skill_specs_follows_registry() {
         use crate::engine::SkillRegistry;
         let registry = SkillRegistry::from_skills(vec![SkillSpec {
-            name: "ci-triage".into(),
+            name: "gh-cli".into(),
             description: String::new(),
             body: String::new(),
             skill_refs: vec![],
@@ -344,7 +333,7 @@ mod tests {
         }]);
         let mut state = ChatDiscoveryState::with_bootstrap("ci fail", registry, &[]);
         state.warm_skill_tools(&SkillSpec {
-            name: "ci-triage".into(),
+            name: "gh-cli".into(),
             description: String::new(),
             body: String::new(),
             skill_refs: vec![],
@@ -353,7 +342,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(state.loaded_skill_specs().len(), 1);
-        assert_eq!(state.loaded_skill_specs()[0].name, "ci-triage");
+        assert_eq!(state.loaded_skill_specs()[0].name, "gh-cli");
     }
 
     #[test]
@@ -388,14 +377,14 @@ mod tests {
     }
 
     #[test]
-    fn pr_bootstrap_warms_harness_tools() {
+    fn pr_bootstrap_warms_gh_cli_skill() {
         use crate::engine::SkillRegistry;
         let registry = SkillRegistry::from_skills(vec![SkillSpec {
-            name: "pr-review".into(),
+            name: "gh-cli".into(),
             description: String::new(),
             body: String::new(),
             skill_refs: vec![],
-            tool_refs: vec!["pr_get_overview".into(), "pr_get_diff".into()],
+            tool_refs: vec!["bash_run".into()],
             always_load: false,
             ..Default::default()
         }]);
@@ -408,9 +397,7 @@ mod tests {
             &mut state,
             "analyze https://github.com/o/r/pull/12",
         );
-        assert!(state.warmed_tools.contains("pr_get_overview"));
-        assert!(state.warmed_tools.contains("pr_get_diff"));
-        assert!(state.loaded_skills.contains("pr-review"));
+        assert!(state.loaded_skills.contains("gh-cli"));
     }
 
     #[test]
@@ -421,34 +408,33 @@ mod tests {
         use uuid::Uuid;
 
         let registry = SkillRegistry::from_skills(vec![SkillSpec {
-            name: "pr-review".into(),
+            name: "gh-cli".into(),
             description: String::new(),
             body: String::new(),
             skill_refs: vec![],
-            tool_refs: vec!["pr_get_overview".into()],
+            tool_refs: vec!["bash_run".into()],
             always_load: false,
             ..Default::default()
         }]);
         let mut state = ChatDiscoveryState::with_bootstrap("review pr", registry, &[]);
-        assert!(!state.loaded_skills.contains("pr-review"));
+        assert!(!state.loaded_skills.contains("gh-cli"));
 
         let history = vec![ChatMessage {
             id: Uuid::new_v4(),
             session_id: Uuid::new_v4(),
             role: ChatRole::Tool,
-            content: "tool_result(skill_load):\nargs: {\"name\":\"pr-review\"}\n\n### pr-review"
+            content: "tool_result(skill_load):\nargs: {\"name\":\"gh-cli\"}\n\n### gh-cli"
                 .into(),
             ts: Utc::now(),
             tool_name: Some("skill_load".into()),
-            tool_calls_json: Some(r#"{"name":"pr-review"}"#.into()),
+            tool_calls_json: Some(r#"{"name":"gh-cli"}"#.into()),
             tool_call_id: None,
             reasoning_original: None,
             parent_message_id: None,
             branch_index: None,
         }];
         state.rehydrate_from_tool_history(&history);
-        assert!(state.loaded_skills.contains("pr-review"));
-        assert!(state.warmed_tools.contains("pr_get_overview"));
+        assert!(state.loaded_skills.contains("gh-cli"));
     }
 
     #[tokio::test]

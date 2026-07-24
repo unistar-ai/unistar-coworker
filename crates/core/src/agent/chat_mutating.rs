@@ -16,7 +16,6 @@ use crate::app::{append_audit, AppEvent};
 use crate::config::{ChatToolMode, Config};
 use crate::engine::approvals;
 use crate::error::{CoworkerError, Result};
-use crate::github::GithubHarness;
 use crate::llm::chat::ChatAgentStep;
 use crate::llm::LlmTurnMessage;
 use crate::mcp::McpPool;
@@ -41,7 +40,6 @@ pub(crate) struct MutatingToolContext<'a> {
     pub step: &'a ChatAgentStep,
     pub config: &'a Config,
     pub store_arc: &'a Arc<dyn Store>,
-    pub github: &'a Arc<GithubHarness>,
     pub mcp: &'a Arc<McpPool>,
     pub progress: &'a Option<broadcast::Sender<AppEvent>>,
     pub llm_messages: &'a mut Vec<LlmTurnMessage>,
@@ -65,7 +63,6 @@ pub(crate) async fn handle_mutating_tool_call(
     if let Some(detail) = maybe_auto_approve_mutations(
         ctx.config,
         ctx.store_arc,
-        ctx.github,
         ctx.mcp,
         tool_name,
         &queued,
@@ -440,7 +437,6 @@ pub(crate) async fn queue_mutating_approval(
 pub(crate) async fn maybe_auto_approve_mutations(
     config: &Config,
     store: &Arc<dyn Store>,
-    github: &Arc<GithubHarness>,
     mcp: &Arc<McpPool>,
     tool_name: &str,
     queued: &QueuedApproval,
@@ -460,7 +456,6 @@ pub(crate) async fn maybe_auto_approve_mutations(
     }
     match approvals::process_decision(
         Arc::clone(store),
-        Arc::clone(github),
         Arc::clone(mcp),
         config,
         &queued.id,

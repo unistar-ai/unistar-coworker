@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, Search, Trash2 } from "lucide-react";
 import { useToast } from "../../components/ToastProvider";
 import { apiDelete, apiFetch, apiPost } from "../../lib/api";
 import { useStore } from "../../store/wsStore";
@@ -9,6 +9,8 @@ interface SessionItem {
   id: string;
   title: string;
   created_at: string;
+  /** Optional preview snippet when backend provides it. */
+  preview?: string;
 }
 
 export default function SessionPicker() {
@@ -20,7 +22,9 @@ export default function SessionPicker() {
   const [activeIdx, setActiveIdx] = useState(-1);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [search, setSearch] = useState("");
   const pickerRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const refreshSessions = () => {
     void apiFetch<SessionItem[]>("/api/chat/sessions").then((res) => {
@@ -48,10 +52,16 @@ export default function SessionPicker() {
       if (!pickerRef.current?.contains(e.target as Node)) {
         setMenuOpen(false);
         setPendingDeleteId(null);
+        setSearch("");
       }
     };
     document.addEventListener("click", onDoc);
     return () => document.removeEventListener("click", onDoc);
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    requestAnimationFrame(() => searchRef.current?.focus());
   }, [menuOpen]);
 
   useEffect(() => {
@@ -66,6 +76,16 @@ export default function SessionPicker() {
     return () => document.removeEventListener("keydown", onKey);
   }, [pendingDeleteId, deleting]);
 
+  const filteredSessions = useMemo(() => {
+    if (!sessions) return null;
+    const q = search.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) => {
+      const hay = `${s.title} ${s.created_at} ${s.preview || ""} ${s.id}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [sessions, search]);
+
   const current = sessions?.find((s) => s.id === sessionId);
   const label = current
     ? `${current.title} · ${current.created_at}`
@@ -77,6 +97,7 @@ export default function SessionPicker() {
     if (chatBusy || deleting) return;
     setMenuOpen(false);
     setPendingDeleteId(null);
+    setSearch("");
     if (id === "new") {
       void apiPost("/api/chat/sessions/new");
     } else {
@@ -104,11 +125,13 @@ export default function SessionPicker() {
     toast.error(res.error || "Failed to delete session");
   };
 
-  // Listbox options: index 0 is "New session", then the sessions list.
-  const optionCount = 1 + (sessions?.length ?? 0);
+  // Listbox options: index 0 is "New session", then the filtered sessions list.
+  const optionCount = 1 + (filteredSessions?.length ?? 0);
   const chooseAt = (idx: number) => {
     if (idx === 0) pick("new");
-    else if (sessions && idx - 1 < sessions.length) pick(sessions[idx - 1].id);
+    else if (filteredSessions && idx - 1 < filteredSessions.length) {
+      pick(filteredSessions[idx - 1].id);
+    }
   };
 
   const onTriggerKeyDown = (e: React.KeyboardEvent) => {
@@ -132,7 +155,10 @@ export default function SessionPicker() {
     } else if (e.key === "Escape") {
       e.preventDefault();
       if (pendingDeleteId) setPendingDeleteId(null);
-      else setMenuOpen(false);
+      else {
+        setMenuOpen(false);
+        setSearch("");
+      }
     }
   };
 
@@ -149,6 +175,7 @@ export default function SessionPicker() {
           e.stopPropagation();
           setMenuOpen((o) => !o);
           setPendingDeleteId(null);
+          if (menuOpen) setSearch("");
         }}
         onKeyDown={onTriggerKeyDown}
       >
@@ -159,6 +186,30 @@ export default function SessionPicker() {
       </button>
       {menuOpen && (
         <div className="session-menu" role="listbox" aria-label="Chat sessions">
+          <div className="session-menu-search">
+            <Search size={13} aria-hidden="true" />
+            <input
+              ref={searchRef}
+              type="search"
+              value={search}
+              placeholder="搜索会话…"
+              aria-label="搜索会话"
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setActiveIdx(0);
+              }}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveIdx(0);
+                } else if (e.key === "Escape" && !search) {
+                  e.preventDefault();
+                  setMenuOpen(false);
+                }
+              }}
+            />
+          </div>
           <button
             type="button"
             className={`session-menu-item session-menu-new${activeIdx === 0 ? " is-active" : ""}`}
@@ -169,14 +220,20 @@ export default function SessionPicker() {
           >
             + New session
           </button>
-          {sessions === null && (
+          {filteredSessions === null && (
             <div className="session-menu-skeleton">
               <Skeleton rows={2} />
             </div>
           )}
-          {sessions?.map((s, i) => {
+          {filteredSessions?.length === 0 && (
+            <div className="session-menu-empty">无匹配会话</div>
+          )}
+          {filteredSessions?.map((s, i) => {
             const optIdx = i + 1;
             const isConfirming = pendingDeleteId === s.id;
+            const preview =
+              s.preview?.trim() ||
+              (s.title && s.title !== "New chat" ? s.title : "");
             return (
               <div
                 key={s.id}
@@ -221,6 +278,9 @@ export default function SessionPicker() {
                     aria-selected={s.id === sessionId}
                   >
                     <span className="session-menu-title">{s.title}</span>
+                    {preview && preview !== s.title && (
+                      <span className="session-menu-preview">{preview}</span>
+                    )}
                     <span className="session-menu-meta">{s.created_at}</span>
                   </button>
                 )}

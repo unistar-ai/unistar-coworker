@@ -1,6 +1,6 @@
 # MCP recipes
 
-Third-party MCP servers extend chat with external systems. **GitHub always uses the in-process `GithubHarness`** — do not run a separate GitHub MCP for coworker.
+Third-party MCP servers extend chat with external systems. **GitHub uses the `gh-cli` skill + `bash_run`** — do not run a separate GitHub MCP for coworker. **Atlassian uses `atlassian-cli` + `acli`.**
 
 See also: [`coworker.example.yaml`](../coworker.example.yaml), README § [MCP federation](../README.md#mcp-federation).
 
@@ -118,7 +118,7 @@ When a server's tools are warmed in chat, listed skills auto-load:
       skills: [slack-ops]
 ```
 
-Author `skills/slack-ops/SKILL.md` with `tools:` for common Slack tool chains (see [`skills/_base/SKILL_TEMPLATE.md`](../skills/_base/SKILL_TEMPLATE.md)).
+Author `skills/slack-ops/SKILL.md` with `tools:` for common Slack tool chains (see [`docs/tools.md`](./tools.md) and existing skills).
 
 ---
 

@@ -76,7 +76,7 @@ For long multi-file tasks on 64K context, defaults are usually fine. Set `max_tu
 |------|------------|
 | Long coding sessions | `context_limit: 64000` or `128000` if the model supports it |
 | Preserve build/test output | `compaction: code` (default) |
-| GitHub-heavy chat | `compaction: ops` + `skill_load github-ops-tone` |
+| GitHub-heavy chat | `compaction: ops` + `skill_load gh-cli` |
 | Faster compaction | `compaction: { strategy: code, summary_model: remote-fast }` |
 | Tight VRAM | `tool_mode: lazy` — smaller tool schema in context |
 

@@ -44,7 +44,6 @@ impl Engine {
                 let result = resume_chat_after_user_answer(
                     &config,
                     Arc::clone(&self.store),
-                    Arc::clone(&self.github),
                     Arc::clone(&self.mcp),
                     Arc::clone(&self.llm),
                     sid,
@@ -73,7 +72,6 @@ impl Engine {
         let result = run_chat_turn(
             &config,
             Arc::clone(&self.store),
-            Arc::clone(&self.github),
             Arc::clone(&self.mcp),
             Arc::clone(&self.llm),
             ChatTurnInput {
@@ -114,7 +112,6 @@ impl Engine {
         let result = run_chat_turn(
             &config,
             Arc::clone(&self.store),
-            Arc::clone(&self.github),
             Arc::clone(&self.mcp),
             Arc::clone(&self.llm),
             ChatTurnInput {
@@ -163,7 +160,6 @@ impl Engine {
         let result = resume_chat_after_approval(
             &config,
             Arc::clone(&self.store),
-            Arc::clone(&self.github),
             Arc::clone(&self.mcp),
             Arc::clone(&self.llm),
             session_id,
@@ -199,7 +195,6 @@ impl Engine {
         let result = resume_chat_after_user_answer(
             &config,
             Arc::clone(&self.store),
-            Arc::clone(&self.github),
             Arc::clone(&self.mcp),
             Arc::clone(&self.llm),
             session_id,

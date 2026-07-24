@@ -48,7 +48,6 @@ use crate::engine::{
     compose_chat_system_prompt, format_session_context_message, load_chat_prompt_bundle_for_session,
 };
 use crate::error::{CoworkerError, Result};
-use crate::github::{effective_chat_tool_mode, GithubHarness};
 use crate::llm::chat::{ChatAgentStep, LlmToolCall, ResolvedToolCall};
 use crate::llm::{ChatAgentAction, ChatStepOptions, LlmClient, LlmTurnMessage};
 use crate::mcp::McpPool;
@@ -64,12 +63,7 @@ use crate::agent::chat_readonly::{
     ReadonlyToolOutcome,
 };
 
-const MUTATING_TOOLS: &[&str] = &[
-    "ci_rerun_workflow",
-    "pr_create_backport",
-    "pr_post_comment",
-    "issue_add_label",
-];
+const MUTATING_TOOLS: &[&str] = &[];
 
 #[derive(Debug, Clone)]
 pub struct ContextLine {
@@ -815,7 +809,6 @@ pub struct ChatTurnResult {
 pub async fn resume_chat_after_approval(
     config: &Config,
     store: Arc<dyn Store>,
-    github: Arc<GithubHarness>,
     mcp: Arc<McpPool>,
     llm: Arc<LlmClient>,
     session_id: Uuid,
@@ -826,7 +819,6 @@ pub async fn resume_chat_after_approval(
     run_chat_turn(
         config,
         store,
-        github,
         mcp,
         llm,
         ChatTurnInput {
@@ -846,7 +838,6 @@ pub async fn resume_chat_after_approval(
 pub async fn resume_chat_after_user_answer(
     config: &Config,
     store: Arc<dyn Store>,
-    github: Arc<GithubHarness>,
     mcp: Arc<McpPool>,
     llm: Arc<LlmClient>,
     session_id: Uuid,
@@ -857,7 +848,6 @@ pub async fn resume_chat_after_user_answer(
     run_chat_turn(
         config,
         store,
-        github,
         mcp,
         llm,
         ChatTurnInput {
@@ -876,7 +866,6 @@ pub async fn resume_chat_after_user_answer(
 pub async fn run_chat_turn(
     config: &Config,
     store: Arc<dyn Store>,
-    github: Arc<GithubHarness>,
     mcp: Arc<McpPool>,
     llm: Arc<LlmClient>,
     input: ChatTurnInput,
@@ -897,11 +886,6 @@ pub async fn run_chat_turn(
         return Err(CoworkerError::Workflow(
             "chat mode disabled in config".into(),
         ));
-    }
-    if !github.is_available() {
-        tracing::warn!(
-            "GitHub harness unavailable — coding chat continues; GitHub tools need MCP or bash_run gh"
-        );
     }
 
     let workspace = config.chat.workspace.clone();
@@ -1027,7 +1011,7 @@ pub async fn run_chat_turn(
         .iter()
         .map(std::path::PathBuf::from)
         .collect();
-    let tool_mode = effective_chat_tool_mode(config.chat.tool_mode, github.as_ref());
+    let tool_mode = config.chat.tool_mode;
     let lazy_skills = matches!(tool_mode, ChatToolMode::Auto | ChatToolMode::Lazy);
     let tools_doc = String::new();
     let (prompt_bundle, skill_registry) = load_chat_prompt_bundle_for_session(
@@ -1609,7 +1593,7 @@ from tool results already in context.";
                     continue;
                 }
 
-                let gh_bash_cmds: Vec<&str> = prepared
+                let bash_cmds: Vec<&str> = prepared
                     .iter()
                     .filter_map(|call| {
                         if call.name != "bash_run" {
@@ -1621,7 +1605,28 @@ from tool results already in context.";
                 if let Some(nudge) = {
                     let state = discovery.lock().await;
                     crate::engine::skill_routing::nudge_if_gh_bash_without_gh_cli_skill(
-                        gh_bash_cmds,
+                        bash_cmds.iter().copied(),
+                        &state.loaded_skills,
+                    )
+                } {
+                    if harness_retry_or_stop(
+                        &mut harness_corrections,
+                        &progress,
+                        store.as_ref(),
+                        &session.id,
+                        &nudge,
+                        &mut llm_messages,
+                    )
+                    .await?
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(nudge) = {
+                    let state = discovery.lock().await;
+                    crate::engine::skill_routing::nudge_if_acli_bash_without_atlassian_cli_skill(
+                        bash_cmds.iter().copied(),
                         &state.loaded_skills,
                     )
                 } {
@@ -1803,7 +1808,6 @@ from tool results already in context.";
                     let outcomes = execute_readonly_tools_parallel(
                         ReadonlyToolHarness {
                             store: store.clone(),
-                            github: github.clone(),
                             mcp: mcp.clone(),
                             discovery: discovery.clone(),
                             cancel: cancel.clone(),
@@ -1854,7 +1858,6 @@ from tool results already in context.";
                                 &workspace,
                                 config,
                                 &store,
-                                &github,
                                 &mcp,
                                 &progress,
                                 &mut llm_messages,
@@ -1997,7 +2000,6 @@ from tool results already in context.";
                             step: &step,
                             config,
                             store_arc: &store,
-                            github: &github,
                             mcp: &mcp,
                             progress: &progress,
                             llm_messages: &mut llm_messages,
@@ -3234,7 +3236,6 @@ async fn handle_llm_review_rejection(
     workspace: &std::path::Path,
     config: &Config,
     store_arc: &Arc<dyn Store>,
-    github: &Arc<GithubHarness>,
     mcp: &Arc<McpPool>,
     progress: &Option<broadcast::Sender<AppEvent>>,
     llm_messages: &mut Vec<LlmTurnMessage>,
@@ -3254,7 +3255,7 @@ async fn handle_llm_review_rejection(
     let queued =
         queue_review_fallback_approval(store, workspace, tool_name, tool_args, review).await?;
     if let Some(detail) =
-        maybe_auto_approve_mutations(config, store_arc, github, mcp, tool_name, &queued).await?
+        maybe_auto_approve_mutations(config, store_arc, mcp, tool_name, &queued).await?
     {
         emit_progress(
             progress,
@@ -3388,7 +3389,7 @@ mod tests {
     fn cap_long_tool_output() {
         use crate::agent::context::cap_tool_result;
         let long = "x".repeat(7000);
-        let capped = cap_tool_result("pr_get_overview", &long);
+        let capped = cap_tool_result("store_list_pending_approvals", &long);
         assert!(capped.len() < 7000);
         assert!(capped.contains("truncated"));
     }
@@ -3397,7 +3398,7 @@ mod tests {
     fn tool_summary_preview_truncates() {
         let long = "x".repeat(200);
         let tc = ToolCallSummary {
-            tool_name: "pr_list_open".into(),
+            tool_name: "read_file".into(),
             output: long,
         };
         assert_eq!(tc.preview(120).chars().count(), 121); // 120 + ellipsis
@@ -3406,71 +3407,45 @@ mod tests {
 
     #[test]
     fn mutating_tools_list() {
-        assert!(is_mutating_tool("ci_rerun_workflow"));
-        assert!(is_mutating_tool("issue_add_label"));
         assert!(!is_mutating_tool("write_file"));
         assert!(!is_mutating_tool("edit_file"));
-        assert!(!is_mutating_tool("pr_list_open"));
         assert!(!is_mutating_tool("read_file"));
+        assert!(!is_mutating_tool("bash_run"));
     }
 
     #[test]
     fn tool_failure_nudge_uses_schema_when_args_incomplete() {
         let catalog = tool_catalog::ToolCatalog::new();
-        let args = json!({ "repo": "acme/widget" });
+        let args = json!({});
         let msg = catalog.format_tool_failure_nudge(
-            "pr_get_overview",
+            "read_file",
             &args,
-            "failed to get pull request",
+            "failed to read file",
         );
-        assert!(msg.contains("pr_number"));
+        assert!(msg.contains("path"));
         assert!(msg.contains("[Harness]"));
-    }
-
-    #[test]
-    fn sanitize_repo_strips_display_prefix() {
-        assert_eq!(sanitize_repo_string("repo=acme/widget"), "acme/widget");
-        assert_eq!(sanitize_repo_string("  acme/widget  "), "acme/widget");
-        assert_eq!(
-            sanitize_repo_string("https://github.com/acme/widget/pull/1"),
-            "acme/widget"
-        );
-        let mut args = json!({ "repo": "repo=acme/widget", "run_id": 27590223890_i64 });
-        normalize_pr_tool_args("ci_rerun_workflow", &mut args);
-        assert_eq!(args["repo"], json!("acme/widget"));
-    }
-
-    #[test]
-    fn coerce_string_pr_number() {
-        let mut args = json!({ "pr_number": "19252", "repo": "o/r" });
-        coerce_numeric_tool_args("pr_get_overview", &mut args);
-        assert_eq!(args["pr_number"], json!(19252));
     }
 
     #[test]
     fn tool_call_normalization_preserves_nested_args() {
         let mut args = json!({
-            "name": "pr_get_overview",
-            "args": { "repo": "o/r", "pr_number": 19263 }
+            "name": "read_file",
+            "args": { "path": "src/lib.rs" }
         });
         normalize_model_tool_args("tool_call", &mut args);
-        assert_eq!(args["name"], json!("pr_get_overview"));
-        assert_eq!(args["args"]["repo"], json!("o/r"));
-        assert_eq!(args["args"]["pr_number"], json!(19263));
+        assert_eq!(args["name"], json!("read_file"));
+        assert_eq!(args["args"]["path"], json!("src/lib.rs"));
     }
 
     #[test]
     fn tool_call_normalization_moves_loose_target_args_under_args() {
         let mut args = json!({
-            "name": "pr_get_overview",
-            "repo": "o/r",
-            "pr_number": 19263
+            "name": "read_file",
+            "path": "src/lib.rs"
         });
         normalize_model_tool_args("tool_call", &mut args);
-        assert!(args.get("repo").is_none());
-        assert!(args.get("pr_number").is_none());
-        assert_eq!(args["args"]["repo"], json!("o/r"));
-        assert_eq!(args["args"]["pr_number"], json!(19263));
+        assert!(args.get("path").is_none());
+        assert_eq!(args["args"]["path"], json!("src/lib.rs"));
     }
 
     #[test]
@@ -3481,21 +3456,6 @@ mod tests {
         });
         normalize_model_tool_args("write_file", &mut args);
         assert_eq!(args["content"], json!("print('hi')\n"));
-    }
-
-    #[test]
-    fn finalize_tool_call_autofills_repo_and_pr_from_message() {
-        let mut args = json!({
-            "name": "pr_get_overview",
-            "args": {}
-        });
-        finalize_tool_args(
-            "tool_call",
-            &mut args,
-            "Why is CI failing on https://github.com/acme/widget/pull/19264 ?",
-        );
-        assert_eq!(args["args"]["repo"], json!("acme/widget"));
-        assert_eq!(args["args"]["pr_number"], json!(19264));
     }
 
     #[test]
@@ -3647,7 +3607,7 @@ mod tests {
             name: "ci-triage".into(),
             description: "Classify CI failures".into(),
             body: "## Rules\n- classify CI".into(),
-            skill_refs: vec!["github-ops-tone".into()],
+            skill_refs: vec!["gh-cli".into()],
             tool_refs: vec!["pr_get_ci_snapshot".into()],
             always_load: true,
             ..Default::default()
@@ -3667,7 +3627,7 @@ mod tests {
         // Frontmatter metadata is surfaced for the context-panel preview.
         assert_eq!(snap.skill_blocks[0].description, "Classify CI failures");
         assert!(snap.skill_blocks[0].always);
-        assert_eq!(snap.skill_blocks[0].skills, vec!["github-ops-tone"]);
+        assert_eq!(snap.skill_blocks[0].skills, vec!["gh-cli"]);
         assert_eq!(snap.skill_blocks[0].tools, vec!["pr_get_ci_snapshot"]);
         assert!(snap.messages[0].content.contains("Agent body"));
         assert!(!snap.messages[0].content.contains("Techniques"));

@@ -251,9 +251,8 @@ pub fn nudge_if_gh_bash_without_gh_cli_skill(
         if bash_command_uses_gh_cli(cmd.as_ref()) {
             return Some(
                 "This turn uses the GitHub CLI (`gh`) via **bash_run**, but **gh-cli** is not \
-loaded. Call **skill_load** with `name: \"gh-cli\"` first (or use harness **pr_*** / **ci_*** \
-tools when their schemas are available). Follow gh-cli for auth checks, `--json`, and \
-non-interactive flags (`GH_PROMPT_DISABLED=1`)."
+loaded. Call **skill_load** with `name: \"gh-cli\"` first. Follow gh-cli for auth checks, \
+`--json`, and non-interactive flags (`GH_PROMPT_DISABLED=1`)."
                     .into(),
             );
         }
@@ -261,32 +260,67 @@ non-interactive flags (`GH_PROMPT_DISABLED=1`)."
     None
 }
 
-fn bash_command_uses_gh_cli(command: &str) -> bool {
+/// Harness nudge when the model runs `acli` via `bash_run` without loading **atlassian-cli**.
+pub fn nudge_if_acli_bash_without_atlassian_cli_skill(
+    bash_commands: impl IntoIterator<Item = impl AsRef<str>>,
+    loaded_skills: &HashSet<String>,
+) -> Option<String> {
+    if loaded_skills
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case("atlassian-cli"))
+    {
+        return None;
+    }
+    for cmd in bash_commands {
+        if bash_command_uses_acli(cmd.as_ref()) {
+            return Some(
+                "This turn uses the Atlassian CLI (`acli`) via **bash_run**, but **atlassian-cli** \
+is not loaded. Call **skill_load** with `name: \"atlassian-cli\"` first. Follow atlassian-cli \
+for auth checks (`acli jira auth status`), `--json`, and non-interactive flags."
+                    .into(),
+            );
+        }
+    }
+    None
+}
+
+fn bash_command_uses_cli_token(command: &str, bin: &str) -> bool {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return false;
     }
+    let prefix = format!("{bin} ");
+    let tab_prefix = format!("{bin}\t");
+    let mid = format!(" {bin} ");
     for line in trimmed.lines() {
         let line = line.trim();
         if line.starts_with('#') {
             continue;
         }
-        if line == "gh" || line.starts_with("gh ") || line.contains(" gh ") {
+        if line == bin || line.starts_with(&prefix) || line.contains(&mid) {
             return true;
         }
-        if line.starts_with("gh\t") {
+        if line.starts_with(&tab_prefix) {
             return true;
         }
         for sep in ["&&", "||", "|", ";"] {
             for part in line.split(sep) {
                 let part = part.trim();
-                if part == "gh" || part.starts_with("gh ") {
+                if part == bin || part.starts_with(&prefix) {
                     return true;
                 }
             }
         }
     }
     false
+}
+
+fn bash_command_uses_gh_cli(command: &str) -> bool {
+    bash_command_uses_cli_token(command, "gh")
+}
+
+fn bash_command_uses_acli(command: &str) -> bool {
+    bash_command_uses_cli_token(command, "acli")
 }
 
 #[cfg(test)]
@@ -311,14 +345,14 @@ mod tests {
                 intent_penalty: 0,
             },
             SkillSpec {
-                name: "github-ops-tone".into(),
-                description: "GitHub ops tone".into(),
-                body: "Ops style".into(),
+                name: "code-edit".into(),
+                description: "Workspace coding workflow".into(),
+                body: "Explore then patch".into(),
                 argument_hint: String::new(),
                 skill_refs: vec![],
-                tool_refs: vec![],
+                tool_refs: vec!["edit_file".into()],
                 always_load: false,
-                intent_keywords: vec!["pr".into(), "ci".into()],
+                intent_keywords: vec!["fix".into(), "refactor".into(), "implement".into()],
                 intent_phrases: vec![],
                 intent_bonus_keywords: vec![],
                 intent_penalty_keywords: vec![],
@@ -326,14 +360,14 @@ mod tests {
                 intent_penalty: 0,
             },
             SkillSpec {
-                name: "ci-triage".into(),
-                description: "Classify CI failures".into(),
-                body: "Tool chains here".into(),
+                name: "gh-cli".into(),
+                description: "GitHub CLI operations".into(),
+                body: "Use gh via bash_run".into(),
                 argument_hint: String::new(),
                 skill_refs: vec![],
-                tool_refs: vec!["pr_get_ci_snapshot".into()],
+                tool_refs: vec!["bash_run".into()],
                 always_load: false,
-                intent_keywords: vec!["ci".into(), "fail".into(), "test".into()],
+                intent_keywords: vec!["ci".into(), "fail".into(), "test".into(), "github".into()],
                 intent_phrases: vec![],
                 intent_bonus_keywords: vec!["pr".into(), "#".into()],
                 intent_penalty_keywords: vec![],
@@ -341,15 +375,15 @@ mod tests {
                 intent_penalty: 0,
             },
             SkillSpec {
-                name: "pr-merge".into(),
-                description: "Merge blockers".into(),
-                body: "Blockers".into(),
+                name: "atlassian-cli".into(),
+                description: "Atlassian CLI operations".into(),
+                body: "Use acli via bash_run".into(),
                 argument_hint: String::new(),
                 skill_refs: vec![],
-                tool_refs: vec!["pr_get_merge_blockers".into()],
+                tool_refs: vec!["bash_run".into()],
                 always_load: false,
-                intent_keywords: vec!["merge".into(), "approve".into()],
-                intent_phrases: vec!["needs to approve".into()],
+                intent_keywords: vec!["jira".into(), "atlassian".into(), "jql".into()],
+                intent_phrases: vec!["work item".into()],
                 intent_bonus_keywords: vec![],
                 intent_penalty_keywords: vec![],
                 intent_penalty_phrases: vec![],
@@ -364,16 +398,16 @@ mod tests {
         let picked = reg.select_for_message("Why is CI failing on PR #42?", true);
         let names: Vec<_> = picked.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"general-agent-tone"));
-        assert!(names.contains(&"ci-triage"));
-        assert!(!names.contains(&"pr-merge"));
+        assert!(names.contains(&"gh-cli"));
+        assert!(!names.contains(&"atlassian-cli"));
     }
 
     #[test]
     fn format_catalog_lists_name_and_description() {
         let reg = sample_registry();
         let cat = reg.format_catalog();
-        assert!(cat.contains("**ci-triage**"));
-        assert!(cat.contains("**pr-merge**"));
+        assert!(cat.contains("**gh-cli**"));
+        assert!(cat.contains("**atlassian-cli**"));
         assert!(cat.contains("skill_load"));
     }
 
@@ -383,16 +417,16 @@ mod tests {
         let picked = reg.select_for_message_by_intent("Why is CI failing on PR #42?");
         let names: Vec<_> = picked.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"general-agent-tone"));
-        assert!(names.contains(&"ci-triage"));
-        assert!(!names.contains(&"pr-merge"));
+        assert!(names.contains(&"gh-cli"));
+        assert!(!names.contains(&"atlassian-cli"));
     }
 
     #[test]
-    fn intent_select_merge_review() {
+    fn intent_select_atlassian() {
         let reg = sample_registry();
-        let picked = reg.select_for_message_by_intent("Who needs to approve before merge?");
+        let picked = reg.select_for_message_by_intent("Search Jira work items with JQL");
         let names: Vec<_> = picked.iter().map(|s| s.name.as_str()).collect();
-        assert!(names.contains(&"pr-merge"));
+        assert!(names.contains(&"atlassian-cli"));
     }
 
     #[test]
@@ -402,31 +436,17 @@ mod tests {
     }
 
     #[test]
-    fn intent_select_issue_tracker() {
-        let reg = SkillRegistry::from_skills(vec![SkillSpec {
-            name: "issue-tracker".into(),
-            description: "issues".into(),
-            body: String::new(),
-            argument_hint: String::new(),
-            skill_refs: vec![],
-            tool_refs: vec![],
-            always_load: false,
-            intent_keywords: vec!["issue".into(), "bug".into()],
-            intent_phrases: vec![],
-            intent_bonus_keywords: vec![],
-            intent_penalty_keywords: vec![],
-            intent_penalty_phrases: vec![],
-            intent_penalty: 0,
-        }]);
-        let picked = reg.select_for_message_by_intent("list open bugs in the repo");
-        assert!(picked.iter().any(|s| s.name == "issue-tracker"));
+    fn intent_select_code_edit() {
+        let reg = sample_registry();
+        let picked = reg.select_for_message_by_intent("please fix and refactor this module");
+        assert!(picked.iter().any(|s| s.name == "code-edit"));
     }
 
     #[test]
-    fn intent_select_security() {
+    fn intent_select_security_keyword() {
         let reg = SkillRegistry::from_skills(vec![SkillSpec {
-            name: "security-alerts".into(),
-            description: "dependabot".into(),
+            name: "gh-cli".into(),
+            description: "github cli".into(),
             body: String::new(),
             argument_hint: String::new(),
             skill_refs: vec![],
@@ -440,64 +460,122 @@ mod tests {
             intent_penalty: 0,
         }]);
         let picked = reg.select_for_message_by_intent("show dependabot vulnerabilities");
-        assert!(picked.iter().any(|s| s.name == "security-alerts"));
+        assert!(picked.iter().any(|s| s.name == "gh-cli"));
     }
 
     #[test]
-    fn intent_ci_health_penalizes_pr_questions() {
-        let skill = super::super::skill::load_skill("skills/ci-health/SKILL.md").unwrap();
-        let reg = SkillRegistry::from_skills(vec![skill]);
+    fn intent_branch_health_penalizes_pr_questions() {
+        let reg = SkillRegistry::from_skills(vec![SkillSpec {
+            name: "branch-health".into(),
+            description: "Branch CI health rollup".into(),
+            body: String::new(),
+            argument_hint: String::new(),
+            skill_refs: vec![],
+            tool_refs: vec!["bash_run".into()],
+            always_load: false,
+            intent_keywords: vec!["ci".into(), "branch".into(), "health".into(), "main".into()],
+            intent_phrases: vec!["branch ci health".into()],
+            intent_bonus_keywords: vec![],
+            intent_penalty_keywords: vec!["pr".into(), "#".into()],
+            intent_penalty_phrases: vec![],
+            intent_penalty: 4,
+        }]);
         let picked = reg.select_for_message_by_intent("Why is CI failing on PR #42?");
-        assert!(!picked.iter().any(|s| s.name == "ci-health"));
+        assert!(!picked.iter().any(|s| s.name == "branch-health"));
         let branch = reg.select_for_message_by_intent("How is main branch CI health?");
-        assert!(branch.iter().any(|s| s.name == "ci-health"));
+        assert!(branch.iter().any(|s| s.name == "branch-health"));
     }
 
     #[test]
     fn merge_skills_adds_unlisted_skills_without_duplicates() {
-        // The chat prompt lists github-ops-tone + ci-triage; a directory scan
-        // finds those PLUS my-prs (which the prompt doesn't list). The merge
-        // should include my-prs without duplicating the two already present.
+        // The chat prompt lists general-agent-tone + gh-cli; a directory scan
+        // finds those PLUS code-edit (which the prompt doesn't list). The merge
+        // should include code-edit without duplicating the two already present.
         let prompt_skills = vec![
             SkillSpec {
-                name: "github-ops-tone".into(),
+                name: "general-agent-tone".into(),
                 description: "tone".into(),
                 ..Default::default()
             },
             SkillSpec {
-                name: "ci-triage".into(),
-                description: "ci".into(),
+                name: "gh-cli".into(),
+                description: "gh".into(),
                 ..Default::default()
             },
         ];
         let scanned = vec![
             SkillSpec {
-                name: "github-ops-tone".into(),
+                name: "general-agent-tone".into(),
                 description: "tone".into(),
                 ..Default::default()
             },
             SkillSpec {
-                name: "my-prs".into(),
-                description: "my prs".into(),
+                name: "code-edit".into(),
+                description: "edit".into(),
                 ..Default::default()
             },
         ];
         let mut merged = prompt_skills;
         merge_skills(&mut merged, scanned);
         let names: Vec<_> = merged.iter().map(|s| s.name.clone()).collect();
-        assert!(names.contains(&"github-ops-tone".to_string()));
-        assert!(names.contains(&"ci-triage".to_string()));
+        assert!(names.contains(&"general-agent-tone".to_string()));
+        assert!(names.contains(&"gh-cli".to_string()));
         assert!(
-            names.contains(&"my-prs".to_string()),
-            "my-prs must be merged in"
+            names.contains(&"code-edit".to_string()),
+            "code-edit must be merged in"
         );
         // No duplicates.
         assert_eq!(
             merged
                 .iter()
-                .filter(|s| s.name == "github-ops-tone")
+                .filter(|s| s.name == "general-agent-tone")
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn bash_command_uses_acli_detects_common_forms() {
+        assert!(bash_command_uses_acli("acli jira workitem search --jql 'project = TEAM'"));
+        assert!(bash_command_uses_acli("echo hi && acli jira auth status"));
+        assert!(bash_command_uses_acli("acli jira project list | head"));
+        assert!(bash_command_uses_acli("acli\tjira auth status"));
+        assert!(!bash_command_uses_acli("# acli jira auth status"));
+        assert!(!bash_command_uses_acli("echo 'no-cli-here'"));
+        assert!(!bash_command_uses_acli("gh pr list"));
+        assert!(!bash_command_uses_acli(""));
+    }
+
+    #[test]
+    fn nudge_acli_requires_atlassian_cli_skill() {
+        let empty = HashSet::new();
+        let nudge = nudge_if_acli_bash_without_atlassian_cli_skill(
+            ["acli jira workitem view --key TEAM-1"],
+            &empty,
+        );
+        assert!(nudge.is_some());
+        assert!(nudge.unwrap().contains("atlassian-cli"));
+
+        let mut loaded = HashSet::new();
+        loaded.insert("atlassian-cli".into());
+        assert!(nudge_if_acli_bash_without_atlassian_cli_skill(
+            ["acli jira auth status"],
+            &loaded,
+        )
+        .is_none());
+
+        assert!(nudge_if_acli_bash_without_atlassian_cli_skill(["ls -la"], &empty).is_none());
+    }
+
+    #[test]
+    fn nudge_gh_still_requires_gh_cli_skill() {
+        let empty = HashSet::new();
+        let nudge = nudge_if_gh_bash_without_gh_cli_skill(["gh pr list"], &empty);
+        assert!(nudge.is_some());
+        assert!(nudge.unwrap().contains("gh-cli"));
+
+        let mut loaded = HashSet::new();
+        loaded.insert("gh-cli".into());
+        assert!(nudge_if_gh_bash_without_gh_cli_skill(["gh auth status"], &loaded).is_none());
     }
 }

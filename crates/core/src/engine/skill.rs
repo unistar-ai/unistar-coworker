@@ -4,8 +4,6 @@ use serde::Deserialize;
 
 use crate::error::{CoworkerError, Result};
 
-const BASE_TOOLS_PATH: &str = "skills/_base/TOOLS.md";
-
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownSpec {
     pub name: String,
@@ -15,7 +13,7 @@ pub struct MarkdownSpec {
     pub argument_hint: String,
     /// Technique skill names from frontmatter `skills:` (prompt files only).
     pub skill_refs: Vec<String>,
-    /// Business/harness tool names from frontmatter `tools:` (skills only).
+    /// Native/MCP tool names from frontmatter `tools:` (skills only).
     pub tool_refs: Vec<String>,
     /// When `always: true` in SKILL.md frontmatter (used by intent routing tests).
     #[allow(dead_code)]
@@ -25,12 +23,12 @@ pub struct MarkdownSpec {
     pub intent_keywords: Vec<String>,
     /// Lazy routing: multi-word phrase triggers (skills only).
     pub intent_phrases: Vec<String>,
-    /// Extra score when these substrings appear (e.g. PR context for ci-triage).
+    /// Extra score when these substrings appear.
     pub intent_bonus_keywords: Vec<String>,
-    /// Subtract `intent_penalty` when any of these appear (e.g. PR on branch-health skill).
+    /// Subtract `intent_penalty` when any of these appear.
     #[allow(dead_code)]
     pub intent_penalty_keywords: Vec<String>,
-    /// Subtract `intent_penalty` when any phrase appears (e.g. "waiting for review").
+    /// Subtract `intent_penalty` when any phrase appears.
     #[allow(dead_code)]
     pub intent_penalty_phrases: Vec<String>,
     /// Points subtracted on penalty keyword/phrase hit (default 6 in routing).
@@ -69,19 +67,6 @@ struct SpecFrontmatter {
     intent_penalty: i32,
 }
 
-pub fn read_base_tools() -> String {
-    std::fs::read_to_string(crate::repo::resolve_repo_path(BASE_TOOLS_PATH))
-        .unwrap_or_else(|_| String::new())
-}
-
-pub fn with_base_tools(body: &str) -> String {
-    let base = read_base_tools();
-    if base.trim().is_empty() {
-        return body.trim().to_string();
-    }
-    format!("{}\n\n## Base tools\n\n{}", body.trim(), base.trim())
-}
-
 /// Skill body for prompts and skill_load — omit tool-chain playbooks.
 pub fn skill_body_for_prompt(body: &str) -> String {
     let marker = "## Tool chains";
@@ -100,12 +85,6 @@ pub fn skill_body_for_prompt(body: &str) -> String {
 
 pub fn load_skill(path: impl AsRef<Path>) -> Result<SkillSpec> {
     load_markdown_spec(path)
-}
-
-pub fn load_skill_with_base(path: impl AsRef<Path>) -> Result<SkillSpec> {
-    let mut spec = load_skill(path)?;
-    spec.body = with_base_tools(&spec.body);
-    Ok(spec)
 }
 
 pub fn load_prompt(path: impl AsRef<Path>) -> Result<PromptSpec> {
@@ -216,25 +195,22 @@ mod tests {
 
     #[test]
     fn parses_skills_array_in_frontmatter() {
-        let raw = "---\nname: daily-work\nskills: [ci-triage, digest-style]\n---\n\nBody\n";
+        let raw = "---\nname: daily-work\nskills: [gh-cli, code-edit]\n---\n\nBody\n";
         let s = parse_markdown_spec(raw).unwrap();
-        assert_eq!(s.skill_refs, vec!["ci-triage", "digest-style"]);
+        assert_eq!(s.skill_refs, vec!["gh-cli", "code-edit"]);
     }
 
     #[test]
     fn parses_tools_and_always_in_frontmatter() {
-        let raw = "---\nname: ci-triage\nalways: false\ntools: [pr_get_ci_snapshot, ci_get_failure_digest]\n---\n\nBody\n";
+        let raw = "---\nname: code-edit\nalways: false\ntools: [read_file, edit_file]\n---\n\nBody\n";
         let s = parse_markdown_spec(raw).unwrap();
-        assert_eq!(
-            s.tool_refs,
-            vec!["pr_get_ci_snapshot", "ci_get_failure_digest"]
-        );
+        assert_eq!(s.tool_refs, vec!["read_file", "edit_file"]);
         assert!(!s.always_load);
     }
 
     #[test]
     fn parses_always_load_skill() {
-        let raw = "---\nname: github-ops-tone\nalways: true\n---\n\nBody\n";
+        let raw = "---\nname: general-agent-tone\nalways: true\n---\n\nBody\n";
         let s = parse_markdown_spec(raw).unwrap();
         assert!(s.always_load);
     }
@@ -285,8 +261,8 @@ tools:\n\
     #[test]
     fn resolve_skill_ref_short_name() {
         assert_eq!(
-            resolve_skill_ref("ci-triage"),
-            PathBuf::from("skills/ci-triage/SKILL.md")
+            resolve_skill_ref("gh-cli"),
+            PathBuf::from("skills/gh-cli/SKILL.md")
         );
     }
 
@@ -295,13 +271,6 @@ tools:\n\
         let spec = load_prompt("prompts/chat.md").unwrap();
         assert_eq!(spec.name, "chat");
         assert!(spec.body.contains("Chat system prompt"));
-    }
-
-    #[test]
-    fn load_skill_with_base_appends_tools_section() {
-        let spec = load_skill_with_base("skills/ci-triage/SKILL.md").unwrap();
-        assert!(spec.body.contains("## Base tools"));
-        assert!(spec.body.contains("Verdicts") || spec.body.contains("flaky"));
     }
 
     #[test]

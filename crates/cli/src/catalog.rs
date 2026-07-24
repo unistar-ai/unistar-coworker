@@ -4,7 +4,7 @@ use super::args::CatalogCmd;
 use super::terminal::{emit_json, table, use_color_stdout};
 
 pub(crate) async fn run_catalog_list(root: &str, leaf: &str, cmd: CatalogCmd) -> Result<()> {
-    use coworker_core::engine::{load_markdown_spec, load_skill_with_base};
+    use coworker_core::engine::{load_markdown_spec, load_skill};
     use coworker_core::repo::resolve_repo_path;
 
     let CatalogCmd::List { json } = cmd;
@@ -35,7 +35,7 @@ pub(crate) async fn run_catalog_list(root: &str, leaf: &str, cmd: CatalogCmd) ->
             continue;
         }
         match if root == "skills" {
-            load_skill_with_base(&path)
+            load_skill(&path)
         } else {
             load_markdown_spec(&path)
         } {

@@ -2191,12 +2191,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
     fn trim_preserves_harness_nudge_content() {
         use crate::agent::tool_catalog::ToolCatalog;
         use crate::llm::LlmTurnMessage;
-        let nudge = ToolCatalog::new().format_tool_args_nudge(
-            "pr_get_overview",
-            "pr_number",
-            Some("19272"),
-            Some("acme/widget"),
-        );
+        let nudge = ToolCatalog::new().format_tool_args_nudge("read_file", "path", None, None);
         let mut messages = vec![
             LlmTurnMessage::new("system", "sys".repeat(5000)),
             LlmTurnMessage::new("user", "user".repeat(5000)),
@@ -2206,10 +2201,10 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
         assert!(
             messages
                 .iter()
-                .any(|m| m.content.contains("Tool `pr_get_overview`")),
+                .any(|m| m.content.contains("Tool `read_file`")),
             "harness nudge must survive trimming"
         );
-        assert!(messages.last().is_some_and(|m| m.content.contains("19272")));
+        assert!(messages.last().is_some_and(|m| m.content.contains("path")));
     }
 
     #[test]

@@ -6,15 +6,15 @@ Guidance for AI agents working in the **unistar-coworker** repository.
 
 unistar-coworker is a **local-first general agent** built for **local LLMs** (Ollama / OpenAI-compatible APIs). Rust runtime, ratatui TUI, optional Web UI.
 
-**Core loop:** **chat** drives an LLM with native tool calling — workspace tools (`read_file`, `grep`, `bash_run`, …), optional **MCP** federation, and an in-process **GithubHarness** (`gh`) when GitHub/CI is in scope.
+**Core loop:** **chat** drives an LLM with native tool calling — workspace tools (`read_file`, `grep`, `bash_run`, …), optional **MCP** federation, and CLI skills (`gh-cli`, `atlassian-cli`) when the user needs GitHub or Atlassian.
 
 **Design center:**
 
 - **Local LLM first (25B+ reference tier)** — context budget 64K–128K, trimming, profiles (`llm:` map, `switch_profile`), prompts/skills tuned for capable on-device models (e.g. **qwen3.6-27B**, **gemma 26B A4B**); smaller models may work but are not the optimization target.
 - **General agent** — coding, Q&A, and ops in `chat.workspace`; domain behavior comes from **skills** + **prompts**, not hard-coded product identity.
-- **Safety by default** — external mutating tools (GitHub harness, federated MCP) go through TUI/Web **approval** unless `chat.auto_approve_mutations` (or per-server `approval.mutating: auto`) is explicitly enabled. File/bash mutating paths use harness + LLM safety review as today.
+- **Safety by default** — federated MCP mutating tools go through TUI/Web **approval** unless `chat.auto_approve_mutations` (or per-server `approval.mutating: auto`) is explicitly enabled. File/bash mutating paths use LLM safety review as today.
 
-**Not in scope:** hosted multi-tenant SaaS, silent auto-merge, replacing GitHub Actions or CI runners. GitHub ops remains a **first-class skill pack**, not the whole product.
+**Not in scope:** hosted multi-tenant SaaS, silent auto-merge, replacing GitHub Actions or CI runners. GitHub/Atlassian ops go through **CLI skills** (`gh-cli` / `atlassian-cli` + `bash_run`), not in-process harness tools.
 
 Product boundaries and architecture: [README.md](./README.md), [README_CN.md](./README_CN.md).
 
@@ -29,7 +29,7 @@ Product boundaries and architecture: [README.md](./README.md), [README_CN.md](./
 | `GH_TOKEN`, `ghp_*`, `github_pat_*`, or any API key | `GH_TOKEN` mentioned only as an env var name; tests use no token |
 | Real `owner/repo` names from your org | `acme/widget`, `owner/repo` (match existing tests) |
 | Real PR/issue numbers tied to production | Fictional numbers (`19263`, `42`, …) |
-| User home paths, internal hostnames, VPN URLs | `/path/to/unistar-mcp`, `http://localhost:11434/v1` |
+| User home paths, internal hostnames, VPN URLs | `/path/to/workspace`, `http://localhost:11434/v1` |
 | Contents of `coworker.yaml`, `data/` | [coworker.example.yaml](./coworker.example.yaml) for shape only |
 | Chat session exports, audit logs, approval IDs from a live run | Synthetic UUIDs and placeholder text |
 
@@ -45,11 +45,11 @@ Three layers; do not blur responsibilities:
 
 | Layer | Location | Role |
 |-------|----------|------|
-| **Skill** | `skills/*/SKILL.md` | Reusable technique: triage rules, tone, workflow guidance. No harness logic. Template: [`skills/_base/SKILL_TEMPLATE.md`](./skills/_base/SKILL_TEMPLATE.md). |
+| **Skill** | `skills/*/SKILL.md` | Reusable technique: tone, workflow guidance. Patterns: see existing skills + [`docs/tools.md`](./docs/tools.md). |
 | **Prompt** | `prompts/*.md` | Chat system prompt body; frontmatter `skills:` lists default techniques. |
 | **Harness** | `crates/core/src/agent/*.rs`, `crates/core/src/engine/*.rs` | Deterministic Rust: MCP, store, approvals, token budget, chat loop. |
 
-Tool names SSOT: [`skills/_base/TOOLS.md`](./skills/_base/TOOLS.md) + [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs).
+Tool names SSOT: [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs) (see [`docs/tools.md`](./docs/tools.md)).
 
 Prompt assembly: [`crates/core/src/engine/prompt.rs`](./crates/core/src/engine/prompt.rs) (`compose_system_prompt`, `load_chat_prompt_bundle`).
 
@@ -79,14 +79,14 @@ Legacy JSON `action: reply | tool | approval` has been removed; chat uses native
 
 | Layer | Config / path | Role |
 |-------|---------------|------|
-| **GitHub** | `github:` in `coworker.yaml` | [`crates/core/src/github/harness.rs`](./crates/core/src/github/harness.rs) — in-process `gh`; meta-tools (`tool_list`, `tool_search`, `tool_describe`, `tool_call`) index GitHub + local harness only. |
 | **Third-party** | `mcp.servers[]` | [`crates/core/src/mcp/`](./crates/core/src/mcp/) — `McpPool`; `transport: stdio` (subprocess) or `http` (Streamable HTTP POST + JSON/SSE). |
 
-- Chat routes federated readonly MCP tools through `execute_readonly_tool` in [`chat_loop.rs`](./crates/core/src/agent/chat_loop.rs); mutating MCP tools are split out alongside GitHub harness mutators in the tool-call loop and queued through `queue_mutating_approval` (same approval queue as `ci_rerun_workflow`, etc.) unless `chat.auto_approve_mutations` or per-server `approval.mutating: auto` applies.
-- Lazy mode: when `mcp.servers[]` is non-empty, `tool_list` / `tool_search` / `tool_describe` federate GitHub harness + MCP registry ([`crates/core/src/mcp/lazy_adapter.rs`](./crates/core/src/mcp/lazy_adapter.rs)).
-- TUI Config tab shows per-server `mcp[id]` status from `AppState.mcp_servers`.
+- GitHub: load **`gh-cli`**, then `bash_run` with `gh`. Atlassian: load **`atlassian-cli`**, then `bash_run` with `acli`. No in-process GitHub tool catalog.
+- Chat routes federated readonly MCP tools through `execute_readonly_tool` in [`chat_loop.rs`](./crates/core/src/agent/chat_loop.rs); mutating MCP tools are queued through `queue_mutating_approval` unless `chat.auto_approve_mutations` or per-server `approval.mutating: auto` applies.
+- Lazy mode: when `mcp.servers[]` is non-empty, `tool_list` / `tool_search` / `tool_describe` federate the MCP registry ([`crates/core/src/mcp/lazy_adapter.rs`](./crates/core/src/mcp/lazy_adapter.rs)).
+- TUI/Web Config shows per-server `mcp[id]` status from `AppState.mcp_servers`.
 
-For new **GitHub** tools, extend **GithubHarness** / unistar-mcp catalog — do not duplicate `gh` calls in coworker. For **Slack/filesystem/etc.**, add an MCP server entry under `mcp.servers[]`.
+For **Slack/filesystem/etc.**, add an MCP server entry under `mcp.servers[]`. Do not add native GitHub tools — extend **`gh-cli`** skill guidance instead.
 
 ---
 
@@ -193,7 +193,7 @@ If CI fails after your push, **fix and push again** until all jobs pass — do n
 - **Mutating behavior** — must stay behind approval unless config explicitly opts out.
 - **Context budget** — 64K-oriented; history uses ~40% of input; when over budget, older turns batch into one `[earlier context summary]` via LLM (`trim_llm_messages_with_llm`), then incremental trim if needed; harness nudges are never folded into summaries.
 
-When adding a chat tool, update: `TOOLS.md` (if documented), `tool_catalog.rs` `TOOLS` table, and tests.
+When adding a chat tool, update: `tool_catalog.rs` `TOOLS` table, dispatch, and tests (see [`docs/tools.md`](./docs/tools.md)).
 
 ---
 
@@ -205,7 +205,7 @@ When adding a chat tool, update: `TOOLS.md` (if documented), `tool_catalog.rs` `
 | **`CLAUDE.md`** | Claude Code | Entry point; points here, avoids duplicating content |
 | **`.cursor/rules/`** | Cursor IDE | e.g. `conventional-commits.mdc` |
 | **`.claude/rules/`** | Claude Code | e.g. `conventional-commits.md` (same policies) |
-| **`skills/`** | unistar-coworker runtime | Chat skills — not IDE configuration |
+| **`skills/`** | unistar-coworker runtime | Chat skills — not IDE configuration. CLI gates: **`gh-cli`** before `gh`, **`atlassian-cli`** before `acli` (bash_run harness nudges). |
 
 Personal overrides: `.cursor/settings.json` and `.claude/settings.local.json` are gitignored.
 
@@ -213,5 +213,4 @@ Personal overrides: `.cursor/settings.json` and `.claude/settings.local.json` ar
 
 ## Related repos
 
-- [unistar-mcp](../unistar-mcp) — Go MCP server (`gh`/`git`); see its `AGENTS.md` for tool design principles.
-- MCP PR/CI triage skill: `unistar-mcp/.cursor/skills/pr-ci-triage/SKILL.md` (coworker loads `skills/ci-triage/SKILL.md` for chat).
+- Optional sibling projects may exist for other Unistar tooling; coworker GitHub/Atlassian ops are **`gh-cli`** / **`atlassian-cli`** skills only.

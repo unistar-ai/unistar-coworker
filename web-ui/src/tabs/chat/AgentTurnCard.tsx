@@ -84,14 +84,14 @@ export function UserTurnView({ msg }: { msg: ChatMessage }) {
 
   if (userMessageStyle === "bubble") {
     return (
-      <article className="chat-user-turn is-bubble">
+      <article className="chat-user-turn is-bubble" data-you-line={msg.lineIndex}>
         <UserBubbleFrame timeIso={timeIso}>{body}</UserBubbleFrame>
       </article>
     );
   }
 
   return (
-    <article className="chat-user-turn">
+    <article className="chat-user-turn" data-you-line={msg.lineIndex}>
       <MessageTurnFrame role="user" name="你" timeIso={timeIso} compact={compactTranscript}>
         {body}
       </MessageTurnFrame>
@@ -110,12 +110,20 @@ export default function AgentTurnCard({
 }) {
   const historyParts = useStore((s) => s.chat_history_turn_parts);
   const compactTranscript = useChatUiStore((s) => s.desktopCompactTranscript);
+  const showReasoning = useChatUiStore((s) => s.showReasoning);
   const agentParts = useMemo(
     () => resolveHistoryAgentParts(turn, historyParts),
     [turn, historyParts],
   );
   const { processParts } = useMemo(() => splitTurnParts(agentParts), [agentParts]);
-  const stats = partsProcessStats(processParts);
+  const visibleProcessParts = useMemo(
+    () =>
+      showReasoning
+        ? processParts
+        : processParts.filter((p) => p.kind !== "reasoning"),
+    [processParts, showReasoning],
+  );
+  const stats = partsProcessStats(visibleProcessParts);
   const durationMs = turnProcessDurationMs(turn.process);
   const failedTools = useMemo(
     () => countFailedToolGroups(turn.process),
@@ -124,8 +132,8 @@ export default function AgentTurnCard({
   const summary = formatTurnProcessSummary(stats, durationMs, failedTools);
   const turnMeta = turnMetaFromAgentTurn(turn);
   const steps = useMemo(
-    () => partsToDisplaySteps(processParts, mcpPrefixes),
-    [processParts, mcpPrefixes],
+    () => partsToDisplaySteps(visibleProcessParts, mcpPrefixes),
+    [visibleProcessParts, mcpPrefixes],
   );
   const hasProcess = steps.length > 0;
 

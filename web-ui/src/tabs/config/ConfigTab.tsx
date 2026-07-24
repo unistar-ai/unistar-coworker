@@ -8,9 +8,7 @@ export default function ConfigTab() {
   const llmProfiles = useStore((s) => s.llm_profile_options);
   const chatBusy = useStore((s) => s.chat_busy);
   const engineBusy = useStore((s) => s.engine_busy);
-  const githubOk = useStore((s) => s.github_ok);
   const llmOk = useStore((s) => s.llm_ok);
-  const githubLatency = useStore((s) => s.github_latency_ms);
   const llmLatency = useStore((s) => s.llm_latency_ms);
   const mcpServers = useStore((s) => s.mcp_servers);
   const appVersion = useStore((s) => s.app_version);
@@ -77,13 +75,6 @@ export default function ConfigTab() {
 
       <div className="config-section">
         <div className="config-section-title">Connectivity</div>
-        <ProbeRow
-          label="GitHub"
-          ok={githubOk}
-          latency={githubLatency}
-          optional
-          optionalHint="optional — install gh + auth when using PR/CI tools"
-        />
         <ProbeRow label="LLM" ok={llmOk} latency={llmLatency} />
         <button
           type="button"

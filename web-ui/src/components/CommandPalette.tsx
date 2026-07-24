@@ -2,7 +2,8 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useTheme } from "next-themes";
 import { useStore } from "../store/wsStore";
-import { apiPost } from "../lib/api";
+import { useChatUiStore } from "../store/chatUiStore";
+import { apiFetch, apiPost } from "../lib/api";
 import {
   MessageSquare,
   Hand,
@@ -15,6 +16,9 @@ import {
   Moon,
   RefreshCw,
   Search,
+  Rows3,
+  MessageCircle,
+  Lightbulb,
   type LucideIcon,
 } from "lucide-react";
 
@@ -32,15 +36,38 @@ interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
 }
 
+interface SessionItem {
+  id: string;
+  title: string;
+  created_at: string;
+}
+
 export default function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [sessions, setSessions] = useState<SessionItem[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const { theme, setTheme } = useTheme();
 
   const tabs = useStore((s) => s.tabs);
   const setTab = useStore((s) => s.setTab);
   const chatBusy = useStore((s) => s.chat_busy);
+  const sessionId = useStore((s) => s.chat_session_id);
+  const userMessageStyle = useChatUiStore((s) => s.userMessageStyle);
+  const toggleUserMessageStyle = useChatUiStore((s) => s.toggleUserMessageStyle);
+  const desktopCompactTranscript = useChatUiStore((s) => s.desktopCompactTranscript);
+  const toggleDesktopCompactTranscript = useChatUiStore(
+    (s) => s.toggleDesktopCompactTranscript,
+  );
+  const showReasoning = useChatUiStore((s) => s.showReasoning);
+  const toggleShowReasoning = useChatUiStore((s) => s.toggleShowReasoning);
+
+  useEffect(() => {
+    if (!open) return;
+    void apiFetch<SessionItem[]>("/api/chat/sessions").then((res) => {
+      if (res.ok && Array.isArray(res.data)) setSessions(res.data);
+    });
+  }, [open]);
 
   const commands = useMemo<Command[]>(() => {
     const close = () => onOpenChange(false);
@@ -131,6 +158,57 @@ export default function CommandPalette({ open, onOpenChange }: CommandPalettePro
       },
     });
 
+    cmds.push({
+      id: "toggle-compact",
+      label: desktopCompactTranscript
+        ? "Use standard transcript"
+        : "Use compact transcript",
+      icon: Rows3,
+      keywords: "compact transcript density layout yahu",
+      action: () => {
+        toggleDesktopCompactTranscript();
+        close();
+      },
+    });
+    cmds.push({
+      id: "toggle-bubble",
+      label:
+        userMessageStyle === "bubble"
+          ? "Use plain user messages"
+          : "Use bubble user messages",
+      icon: MessageCircle,
+      keywords: "bubble plain user message style",
+      action: () => {
+        toggleUserMessageStyle();
+        close();
+      },
+    });
+    cmds.push({
+      id: "toggle-reasoning",
+      label: showReasoning ? "Hide reasoning" : "Show reasoning",
+      icon: Lightbulb,
+      keywords: "thinking reasoning thoughts lightbulb",
+      action: () => {
+        toggleShowReasoning();
+        close();
+      },
+    });
+
+    for (const s of sessions.slice(0, 12)) {
+      if (s.id === sessionId) continue;
+      cmds.push({
+        id: `session-${s.id}`,
+        label: `Switch to ${s.title}`,
+        hint: s.created_at,
+        icon: MessageSquare,
+        keywords: `session switch ${s.title} ${s.id}`,
+        action: () => {
+          if (!chatBusy) void apiPost(`/api/chat/sessions/${s.id}`);
+          close();
+        },
+      });
+    }
+
     // Theme toggle
     cmds.push({
       id: "toggle-theme",
@@ -144,7 +222,22 @@ export default function CommandPalette({ open, onOpenChange }: CommandPalettePro
     });
 
     return cmds;
-  }, [tabs, setTab, theme, setTheme, chatBusy, onOpenChange]);
+  }, [
+    tabs,
+    setTab,
+    theme,
+    setTheme,
+    chatBusy,
+    onOpenChange,
+    sessions,
+    sessionId,
+    desktopCompactTranscript,
+    toggleDesktopCompactTranscript,
+    userMessageStyle,
+    toggleUserMessageStyle,
+    showReasoning,
+    toggleShowReasoning,
+  ]);
 
   // Filter by query
   const filtered = useMemo(() => {

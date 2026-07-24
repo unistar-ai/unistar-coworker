@@ -47,7 +47,7 @@ Use named `llm:` entries and `llm_profile` (Web Config or RPC `switch_profile`):
 ## Skills and tone
 
 - **`general-agent-tone`** — always-on default style (tool-grounded, concise).
-- **`github-ops-tone`** — optional; `skill_load` when doing GitHub/CI ops, not for pure workspace chat.
+- **`gh-cli`** — load before `bash_run` with `gh`; **`atlassian-cli`** before `acli`.
 
 ## Verify setup
 

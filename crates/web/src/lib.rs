@@ -789,7 +789,6 @@ async fn api_reload(State(rt): State<Arc<WebRuntime>>) -> StatusCode {
 #[derive(Serialize)]
 struct HealthResponse {
     ok: bool,
-    gh: String,
     llm: String,
     mcp: Vec<Value>,
 }
@@ -806,7 +805,6 @@ fn format_probe_status(ok: bool, latency_ms: Option<u128>) -> String {
 
 async fn api_health(State(rt): State<Arc<WebRuntime>>) -> Json<HealthResponse> {
     let s = rt.state.read().await;
-    let gh = format_probe_status(s.github_ok, s.github_latency_ms);
     let llm = format_probe_status(s.llm_ok, s.llm_latency_ms);
     let mcp = s
         .mcp_servers
@@ -822,9 +820,9 @@ async fn api_health(State(rt): State<Arc<WebRuntime>>) -> Json<HealthResponse> {
             })
         })
         .collect();
+    let mcp_ok = s.mcp_servers.is_empty() || s.mcp_servers.iter().all(|server| server.connected);
     Json(HealthResponse {
-        ok: s.github_ok && s.llm_ok,
-        gh,
+        ok: s.llm_ok && mcp_ok,
         llm,
         mcp,
     })

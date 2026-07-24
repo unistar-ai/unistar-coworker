@@ -31,11 +31,7 @@ llm:
     context_limit: 64000
     # api_key: ollama
 
-# --- Optional: GitHub / CI (in-process GithubHarness via `gh`) ---
-# github:
-#   gh_command: gh
-#   env: {}
-#   timeout_secs: 120
+# --- Optional third-party MCP servers (see README.md § Third-party MCP) ---
 
 chat:
   workspace: .

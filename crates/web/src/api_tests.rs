@@ -36,7 +36,6 @@ const SNAPSHOT_KEYS: &[&str] = &[
     "llm_model",
     "llm_profile",
     "llm_profile_options",
-    "github_ok",
     "llm_ok",
     "ui_theme",
 ];

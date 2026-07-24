@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "unistar-coworker",
     about = "Local-first general agent for local LLMs",
-    after_help = "EXAMPLES:\n    unistar-coworker tui                                  Terminal UI (default)\n    unistar-coworker serve                            Web UI server\n    unistar-coworker chat                             interactive chat REPL\n    unistar-coworker chat --once \"summarize PR 123\" --json\n    unistar-coworker report ci --repo owner/name\n    unistar-coworker store compact --dry-run --audit-days 30\n\nGlobal flags (--config / -v / -q) go before the subcommand."
+    after_help = "EXAMPLES:\n    unistar-coworker tui                                  Terminal UI (default)\n    unistar-coworker serve                            Web UI server\n    unistar-coworker chat                             interactive chat REPL\n    unistar-coworker chat --once \"summarize PR 123\" --json\n    unistar-coworker store compact --dry-run --audit-days 30\n\nGlobal flags (--config / -v / -q) go before the subcommand."
 )]
 pub(crate) struct Cli {
     /// Override config file path (skips discover in .coworker/ / cwd)
@@ -27,11 +27,6 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Export store reports without chat
-    Report {
-        #[command(subcommand)]
-        kind: ReportKind,
-    },
     /// Terminal UI
     Tui,
     /// Web UI server (browser)
@@ -189,21 +184,6 @@ pub(crate) enum StoreCommands {
     },
 }
 
-#[derive(Subcommand)]
-pub(crate) enum ReportKind {
-    /// CI efficiency report (requires GitHub harness)
-    Ci {
-        /// Repository slug(s) owner/name (repeat flag for multiple)
-        #[arg(long = "repo", value_delimiter = ',')]
-        repo: Vec<String>,
-        #[arg(long, default_value_t = 7)]
-        since_days: u32,
-        /// Wrap the report in a JSON object on stdout
-        #[arg(long)]
-        json: bool,
-    },
-}
-
 use std::sync::Arc;
 
 use clap::CommandFactory;
@@ -214,7 +194,7 @@ use coworker_core::logging;
 use coworker_core::store::open_store;
 
 use super::terminal::set_plain;
-use super::{catalog, chat, doctor_init, export, report, rpc, runtime, store, upgrade_check};
+use super::{catalog, chat, doctor_init, export, rpc, runtime, store, upgrade_check};
 
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
@@ -266,9 +246,6 @@ pub async fn run() -> Result<()> {
     let store: Arc<dyn coworker_core::store::Store> = Arc::from(open_store(&config)?);
 
     match cli.command {
-        Some(Commands::Report { kind }) => {
-            report::run_report(&config, store.as_ref(), kind).await?;
-        }
         Some(Commands::Tui) | None => {
             runtime::run_tui(config, config_path, store).await?;
         }

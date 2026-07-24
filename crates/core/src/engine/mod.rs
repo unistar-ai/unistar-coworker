@@ -6,7 +6,6 @@ use tokio::sync::broadcast;
 use crate::app::{hydrate_from_store, AppEvent, SharedState};
 use crate::config::Config;
 use crate::error::Result;
-use crate::github::{spawn_github, GithubHarness};
 use crate::llm::LlmClient;
 use crate::mcp::{spawn_mcp_pool, McpPool};
 use crate::store::{LogLine, Store};
@@ -25,12 +24,11 @@ pub use prompt::{
     compose_chat_system_prompt, format_session_context_message,
     load_chat_prompt_bundle_for_session, SESSION_CONTEXT_PREFIX,
 };
-pub use skill::{load_markdown_spec, load_skill_with_base, SkillSpec};
+pub use skill::{load_markdown_spec, load_skill, SkillSpec};
 
 pub struct Engine {
     config: RwLock<Config>,
     store: Arc<dyn Store>,
-    github: Arc<GithubHarness>,
     mcp: Arc<McpPool>,
     llm: Arc<LlmClient>,
     events: broadcast::Sender<AppEvent>,
@@ -45,40 +43,25 @@ impl Engine {
         events: broadcast::Sender<AppEvent>,
         state: SharedState,
     ) -> Self {
-        let github = spawn_github(&config).await;
         let mcp = spawn_mcp_pool(&config).await;
         let llm_latency_ms = crate::llm::ollama::probe_latency_ms(&config.llm).await;
         let llm_online = llm_latency_ms.is_some();
-        let github_latency_ms = if github.is_available() {
-            crate::github::helpers::probe_github_latency_ms(github.as_ref()).await
-        } else {
-            None
-        };
         let llm = Arc::new(LlmClient::new(config.llm.clone(), llm_online));
         {
             let mut s = state.write().await;
-            s.github_ok = github.is_available();
             s.llm_ok = llm_online;
-            s.github_latency_ms = github_latency_ms;
             s.llm_latency_ms = llm_latency_ms;
             s.mcp_servers = mcp.status_snapshot().await;
         }
         let engine = Self {
             config: RwLock::new(config),
             store,
-            github,
             mcp,
             llm,
             events,
             state,
             chat_cancel: Arc::new(AtomicBool::new(false)),
         };
-        if !engine.github.is_available() {
-            engine.emit_log(
-                "warn",
-                "GitHub harness unavailable — set github.gh_command and GH_TOKEN",
-            );
-        }
         for server in engine.mcp.status_snapshot().await {
             if server.connected {
                 engine.emit_log(
@@ -149,7 +132,6 @@ impl Engine {
         let config = self.config.read().expect("config lock").clone();
         let msg = approvals::process_decision(
             Arc::clone(&self.store),
-            Arc::clone(&self.github),
             Arc::clone(&self.mcp),
             &config,
             id,
@@ -170,7 +152,7 @@ impl Engine {
         });
     }
 
-    /// Re-measure GitHub harness / LLM latency and reload MCP servers from disk config.
+    /// Re-measure LLM latency and reload MCP servers from disk config.
     pub async fn refresh_connectivity_probes(&self) {
         let config_path = {
             let s = self.state.read().await;
@@ -183,17 +165,9 @@ impl Engine {
         let llm = self.config.read().expect("config lock").llm.clone();
         let llm_latency_ms = crate::llm::ollama::probe_latency_ms(&llm).await;
         let llm_online = llm_latency_ms.is_some();
-        let github_latency_ms = if self.github.is_available() {
-            crate::github::helpers::probe_github_latency_ms(self.github.as_ref()).await
-        } else {
-            None
-        };
-        let github_ok = self.github.is_available();
         let mcp_servers = self.mcp.status_snapshot().await;
         let mut s = self.state.write().await;
-        s.github_ok = github_ok;
         s.llm_ok = llm_online;
-        s.github_latency_ms = github_latency_ms;
         s.llm_latency_ms = llm_latency_ms;
         s.mcp_servers = mcp_servers;
     }
@@ -244,12 +218,6 @@ impl Engine {
         let llm_online = llm_latency_ms.is_some();
         self.llm.reconfigure(new_cfg.llm.clone(), llm_online);
         self.mcp.reload_from_config(new_cfg.mcp.clone()).await;
-        let github_latency_ms = if self.github.is_available() {
-            crate::github::helpers::probe_github_latency_ms(self.github.as_ref()).await
-        } else {
-            None
-        };
-        let github_ok = self.github.is_available();
         let mcp_servers = self.mcp.status_snapshot().await;
         self.config
             .write()
@@ -257,9 +225,7 @@ impl Engine {
             .clone_from(&new_cfg);
         let mut s = self.state.write().await;
         s.config = new_cfg;
-        s.github_ok = github_ok;
         s.llm_ok = llm_online;
-        s.github_latency_ms = github_latency_ms;
         s.llm_latency_ms = llm_latency_ms;
         s.mcp_servers = mcp_servers;
     }

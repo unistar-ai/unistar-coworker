@@ -1,30 +1,25 @@
 use crate::error::{CoworkerError, Result};
-use crate::github::discovery;
 use crate::mcp::pool::McpPool;
 use crate::mcp::registry::GlobalToolEntry;
 
 pub async fn federated_tool_list(pool: &McpPool) -> String {
-    let mut out = String::from("## Built-in (github)\n");
-    out.push_str(&discovery::tool_list());
+    let mut out = String::new();
     for section in pool.server_sections_async().await {
-        out.push('\n');
+        if !out.is_empty() {
+            out.push('\n');
+        }
         out.push_str(&section);
     }
-    out
+    if out.is_empty() {
+        "No MCP servers configured.".to_string()
+    } else {
+        out
+    }
 }
 
 pub async fn federated_tool_search(pool: &McpPool, query: &str, limit: usize) -> Result<String> {
     let limit = limit.clamp(1, 15);
     let mut lines: Vec<(i32, String)> = Vec::new();
-
-    if let Ok(github) = discovery::tool_search(query, limit) {
-        for line in github.lines().skip(1) {
-            if line.trim().is_empty() {
-                continue;
-            }
-            lines.push((100, format!("(github) {line}")));
-        }
-    }
 
     let tokens = query
         .to_ascii_lowercase()
@@ -62,10 +57,9 @@ pub async fn federated_tool_search(pool: &McpPool, query: &str, limit: usize) ->
 }
 
 pub async fn federated_tool_describe(pool: &McpPool, name: &str) -> Result<String> {
-    if let Some(desc) = pool.describe_tool_async(name).await {
-        return Ok(desc);
-    }
-    discovery::tool_describe(name)
+    pool.describe_tool_async(name)
+        .await
+        .ok_or_else(|| CoworkerError::Workflow(format!("unknown tool {name:?}")))
 }
 
 fn score_mcp_entry(entry: &GlobalToolEntry, tokens: &[String]) -> i32 {

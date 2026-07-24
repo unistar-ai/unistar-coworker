@@ -3,7 +3,6 @@ mod catalog;
 mod chat;
 mod doctor_init;
 mod export;
-mod report;
 mod rpc;
 mod runtime;
 mod store;

@@ -60,7 +60,7 @@ Fields (see [`snapshot.rs`](./snapshot.rs) `WebSnapshot` for the authoritative l
 | `logs` | object[] | recent log entries (≤ 200) |
 | `config_path` | string | |
 | `llm_model` | string | |
-| `github_ok` / `llm_ok` | bool | connectivity probes |
+| `llm_ok` | bool | connectivity probes |
 | `github_latency_ms` / `llm_latency_ms` | u128? | |
 | `mcp_servers` | object[] | per-server status |
 | `auto_approve_mutations` | bool | `chat.auto_approve_mutations` |

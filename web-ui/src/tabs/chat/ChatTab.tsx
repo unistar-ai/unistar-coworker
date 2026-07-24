@@ -5,8 +5,25 @@ import EmptyState from "../../components/EmptyState";
 import ChatHistory from "./ChatHistory";
 import ContextPanel from "./ContextPanel";
 import SessionPicker from "./SessionPicker";
+import FollowUpQueueView from "./FollowUpQueueView";
+import UserMinimap from "./UserMinimap";
 import { useChatUiStore } from "../../store/chatUiStore";
-import { PanelRightOpen, Search, Download, Trash2, ChevronUp, ChevronDown, ArrowDown, MessageSquareOff, MessageSquare, MessageCircleQuestion, Rows3 } from "lucide-react";
+import { canDrainFollowUp } from "./followUpQueue";
+import {
+  PanelRightOpen,
+  Search,
+  Download,
+  Trash2,
+  ChevronUp,
+  ChevronDown,
+  ArrowDown,
+  MessageSquareOff,
+  MessageSquare,
+  MessageCircleQuestion,
+  Rows3,
+  Square,
+  Lightbulb,
+} from "lucide-react";
 import { HistoryCoverageGap } from "./TranscriptMarkers";
 import {
   buildChatBlocks,
@@ -85,6 +102,15 @@ export default function ChatTab() {
   const toggleUserMessageStyle = useChatUiStore((s) => s.toggleUserMessageStyle);
   const desktopCompactTranscript = useChatUiStore((s) => s.desktopCompactTranscript);
   const toggleDesktopCompactTranscript = useChatUiStore((s) => s.toggleDesktopCompactTranscript);
+  const showReasoning = useChatUiStore((s) => s.showReasoning);
+  const toggleShowReasoning = useChatUiStore((s) => s.toggleShowReasoning);
+  const setComposerCompact = useChatUiStore((s) => s.setComposerCompact);
+  const composerCompact = useChatUiStore((s) => s.composerCompact);
+  const followUpQueue = useChatUiStore((s) => s.followUpQueue);
+  const shiftFollowUp = useChatUiStore((s) => s.shiftFollowUp);
+  const clearFollowUpQueue = useChatUiStore((s) => s.clearFollowUpQueue);
+  const approvalDialog = useStore((s) => s.approval_dialog);
+  const wasBusyRef = useRef(chatBusy);
 
   // Esc cancels generation when busy.
   useEffect(() => {
@@ -98,6 +124,62 @@ export default function ChatTab() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [chatBusy]);
+
+  // Composer compact: collapse chrome after scrolling away from bottom.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      setComposerCompact(distance > 120);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [setComposerCompact, chatLines.length]);
+
+  // Drain follow-up when a turn ends or a human pause clears (approval / ask_user).
+  const wasPausedRef = useRef(!!approvalDialog || awaitingUserAnswer);
+  useEffect(() => {
+    const paused = !!approvalDialog || awaitingUserAnswer;
+    const wasBusy = wasBusyRef.current;
+    const wasPaused = wasPausedRef.current;
+    wasBusyRef.current = chatBusy;
+    wasPausedRef.current = paused;
+
+    const turnEnded = wasBusy && !chatBusy;
+    const pauseCleared = wasPaused && !paused;
+    if (!turnEnded && !pauseCleared) return;
+    if (
+      !canDrainFollowUp({
+        chatBusy,
+        hasApprovalDialog: !!approvalDialog,
+        hasPendingUserQuestion: awaitingUserAnswer,
+      })
+    ) {
+      return;
+    }
+    if (followUpQueue.length === 0) return;
+    const next = shiftFollowUp();
+    if (next?.text) {
+      void apiPost("/api/chat", { message: next.text });
+    }
+  }, [
+    chatBusy,
+    approvalDialog,
+    awaitingUserAnswer,
+    followUpQueue.length,
+    shiftFollowUp,
+  ]);
+
+  // Clear queue when session is cleared via chat/clear (lines go empty while idle).
+  const sessionId = useStore((s) => s.chat_session_id);
+  const prevSessionRef = useRef(sessionId);
+  useEffect(() => {
+    if (prevSessionRef.current !== sessionId) {
+      prevSessionRef.current = sessionId;
+      clearFollowUpQueue();
+    }
+  }, [sessionId, clearFollowUpQueue]);
 
   // Ctrl/Cmd+F opens in-chat search.
   useEffect(() => {
@@ -245,7 +327,7 @@ export default function ChatTab() {
             {autoApprove && (
               <span
                 className="auto-approve-badge"
-                title="变更类 GitHub / MCP 工具将跳过确认直接执行"
+                title="变更类 MCP 工具将跳过确认直接执行"
               >
                 自动批准
               </span>
@@ -255,6 +337,20 @@ export default function ChatTab() {
               <span className="messages-count">{countLabel}</span>
             )}
             <div className="messages-header-actions">
+              <button
+                type="button"
+                className={`btn-header-action btn-header-layout${showReasoning ? " is-active" : ""}`}
+                onClick={toggleShowReasoning}
+                title={
+                  showReasoning
+                    ? "显示思考过程（点击隐藏）"
+                    : "隐藏思考过程（点击显示）"
+                }
+                aria-pressed={showReasoning}
+              >
+                <Lightbulb size={14} className="btn-header-icon" />
+                <span className="btn-header-label">思考</span>
+              </button>
               <button
                 type="button"
                 className={`btn-header-action btn-header-layout${desktopCompactTranscript ? " is-active" : ""}`}
@@ -391,7 +487,14 @@ export default function ChatTab() {
               </button>
             </div>
           )}
-          <div ref={scrollRef} className="messages">
+          <div className="messages-main">
+            <UserMinimap
+              lines={chatLines}
+              outputs={outputs}
+              reasoningOriginals={reasoningOriginals}
+              scrollerRef={scrollRef}
+            />
+            <div ref={scrollRef} className="messages">
             <div className="msg-history">
               {chatOlderAvailable && !chatBusy && (
                 <div className="chat-load-older-wrap">
@@ -420,6 +523,7 @@ export default function ChatTab() {
                 newMessageBoundaryKey={newMessageBoundaryKey}
               />
             </div>
+          </div>
           </div>
           <button
             type="button"
@@ -450,7 +554,17 @@ export default function ChatTab() {
       </div>
       <AskUserBanner />
       {/* While ask_user is pending, answers go through the banner (options + custom). */}
-      {awaitingUserAnswer && !chatBusy ? null : <ChatInput busy={chatBusy} />}
+      {awaitingUserAnswer && !chatBusy ? null : (
+        <>
+          <FollowUpQueueView
+            onEdit={(item) => {
+              useChatUiStore.getState().removeFollowUp(item.id);
+              useStore.getState().setChatDraft(item.text);
+            }}
+          />
+          <ChatInput busy={chatBusy} compact={composerCompact} />
+        </>
+      )}
     </div>
   );
 }
@@ -567,33 +681,45 @@ async function apiFetchDownload(url: string) {
   }
 }
 
-function ChatInput({ busy }: { busy: boolean }) {
+function ChatInput({ busy, compact }: { busy: boolean; compact: boolean }) {
   const draft = useStore((s) => s.chatDraft);
   const setDraft = useStore((s) => s.setChatDraft);
+  const enqueue = useChatUiStore((s) => s.enqueueFollowUp);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const historyRef = useRef<string[]>([]);
   const historyIdxRef = useRef(-1);
 
-  const send = () => {
-    const msg = draft.trim();
-    if (!msg || busy) return;
-    // Push to input history (dedup consecutive).
+  const pushHistory = (msg: string) => {
     const hist = historyRef.current;
     if (hist[hist.length - 1] !== msg) {
       hist.push(msg);
       if (hist.length > 100) hist.shift();
     }
     historyIdxRef.current = -1;
-    void apiPost("/api/chat", { message: msg });
+  };
+
+  const sendOrQueue = () => {
+    const msg = draft.trim();
+    if (!msg) return;
+    pushHistory(msg);
+    if (busy) {
+      enqueue(msg);
+    } else {
+      void apiPost("/api/chat", { message: msg });
+    }
     setDraft("");
     if (taRef.current) taRef.current.style.height = "auto";
   };
 
+  const stop = () => {
+    void apiPost("/api/chat/cancel");
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Enter inserts a newline; Shift+Enter sends.
+    // Enter inserts a newline; Shift+Enter sends / queues.
     if (e.key === "Enter" && e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      send();
+      sendOrQueue();
       return;
     }
     // ↑/↓ navigate input history when cursor is on first/last line.
@@ -601,12 +727,16 @@ function ChatInput({ busy }: { busy: boolean }) {
     if (hist.length === 0) return;
     if (e.key === "ArrowUp" && e.currentTarget.selectionStart === 0) {
       e.preventDefault();
-      const idx = historyIdxRef.current === -1
-        ? hist.length - 1
-        : Math.max(0, historyIdxRef.current - 1);
+      const idx =
+        historyIdxRef.current === -1
+          ? hist.length - 1
+          : Math.max(0, historyIdxRef.current - 1);
       historyIdxRef.current = idx;
       setDraft(hist[idx]);
-    } else if (e.key === "ArrowDown" && e.currentTarget.selectionStart === draft.length) {
+    } else if (
+      e.key === "ArrowDown" &&
+      e.currentTarget.selectionStart === draft.length
+    ) {
       e.preventDefault();
       const idx = historyIdxRef.current;
       if (idx === -1) return;
@@ -628,7 +758,7 @@ function ChatInput({ busy }: { busy: boolean }) {
   };
 
   return (
-    <div className="chat-input">
+    <div className={`chat-input${compact ? " is-compact" : ""}${busy ? " is-busy" : ""}`}>
       <div className="chat-input-inner">
         <textarea
           ref={taRef}
@@ -636,31 +766,34 @@ function ChatInput({ busy }: { busy: boolean }) {
           value={draft}
           onChange={onInput}
           onKeyDown={onKeyDown}
-          disabled={busy}
           placeholder={
             busy
-              ? "等待模型回复…"
+              ? "输入下一条…（Shift+Enter 加入排队）"
               : "输入消息…（Enter 换行 · Shift+Enter 发送 · /help）"
           }
           rows={1}
         />
+        {busy ? (
+          <button
+            type="button"
+            className="btn btn-danger stop-stream-btn"
+            onClick={stop}
+            title="停止生成（Esc）"
+            aria-label="停止生成"
+          >
+            <Square size={14} fill="currentColor" aria-hidden="true" />
+            <span className="btn-label">停止</span>
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn btn-primary"
-          onClick={send}
-          disabled={busy || !draft.trim()}
+          onClick={sendOrQueue}
+          disabled={!draft.trim()}
+          title={busy ? "加入排队" : "发送"}
         >
-          发送
+          {busy ? "排队" : "发送"}
         </button>
-        {busy && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-cancel"
-            onClick={() => void apiPost("/api/chat/cancel")}
-          >
-            取消
-          </button>
-        )}
       </div>
     </div>
   );

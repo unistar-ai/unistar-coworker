@@ -104,7 +104,7 @@ pub async fn run_checks_with_extras(
                             detail: "legacy `repos:` key is ignored (removed in v4.2)".into(),
                             latency_ms: None,
                             hint: Some(
-                                "in chat the agent asks for owner/repo or a PR URL when needed; CLI: `report ci --repo owner/name`"
+                                "in chat the agent asks for owner/repo or a PR URL when needed; use gh-cli via bash_run for GitHub ops"
                                     .into(),
                             ),
                         });
@@ -145,7 +145,7 @@ pub async fn run_checks_with_extras(
                 status: "warn",
                 detail: first,
                 latency_ms: None,
-                hint: Some("run `gh auth login` when using GitHub harness or PR/CI tools".into()),
+                hint: Some("run `gh auth login` when using the gh-cli skill via bash_run".into()),
             });
         }
         Err(e) => {
@@ -154,7 +154,7 @@ pub async fn run_checks_with_extras(
                 status: "warn",
                 detail: format!("gh CLI not found: {e}"),
                 latency_ms: None,
-                hint: Some("install gh only if you use GitHub harness or PR/CI tools".into()),
+                hint: Some("install gh only if you use the gh-cli skill for GitHub ops".into()),
             });
         }
     }

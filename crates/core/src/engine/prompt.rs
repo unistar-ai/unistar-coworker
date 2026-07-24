@@ -99,8 +99,8 @@ pub fn default_chat_skill_paths() -> Vec<PathBuf> {
 }
 
 /// Recursively collect every `SKILL.md` under `dir`, sorted for stable order.
-/// Subdirectories whose name starts with `_` (e.g. `_base`) are skipped —
-/// they hold shared fragments (TOOLS.md), not skills.
+/// Subdirectories whose name starts with `_` are skipped (reserved for
+/// non-skill shared fragments if added later).
 fn scan_skill_dir(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         // Directory missing (e.g. running outside the repo) — fall back to the
@@ -294,10 +294,10 @@ mod tests {
         let (bundle, _) =
             load_chat_prompt_bundle_for_session("", &[], String::new(), String::new(), "", false)
                 .unwrap();
-        assert!(bundle.skills.len() >= 5);
+        assert!(bundle.skills.len() >= 4);
         let names: Vec<_> = bundle.skills.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"code-edit"));
-        assert!(names.contains(&"debug"));
+        assert!(names.contains(&"gh-cli"));
     }
 
     #[test]
@@ -307,7 +307,7 @@ mod tests {
             &[],
             String::new(),
             String::new(),
-            "fix this bug and run cargo test",
+            "hello",
             true,
         )
         .unwrap();
@@ -327,7 +327,8 @@ mod tests {
         )
         .unwrap();
         assert!(bundle.skill_catalog.contains("**code-edit**"));
-        assert!(bundle.skill_catalog.contains("**github-ops-tone**"));
+        assert!(bundle.skill_catalog.contains("**gh-cli**"));
+        assert!(bundle.skill_catalog.contains("**atlassian-cli**"));
         let static_prompt = compose_static_system_prompt(&bundle);
         // Available skills is now a separate message, NOT in the static prompt.
         assert!(!static_prompt.contains("## Available skills"));
@@ -360,9 +361,9 @@ mod tests {
     #[test]
     fn default_chat_skill_paths_scans_skills_directory() {
         // The skills dir is scanned at runtime relative to the cargo test CWD
-        // (project root). Verify my-prs and the known defaults are included —
-        // this guards against regressing back to a hardcoded 2-skill list that
-        // silently dropped every other skill from the registry.
+        // (project root). Verify gh-cli, atlassian-cli, and known defaults are
+        // included — this guards against regressing back to a hardcoded list that
+        // silently dropped skills from the registry.
         let paths = default_chat_skill_paths();
         let names: Vec<String> = paths
             .iter()
@@ -381,13 +382,17 @@ mod tests {
             "missing code-edit"
         );
         assert!(
-            names.contains(&"my-prs".to_string()),
-            "missing my-prs — dir scan must include it"
+            names.contains(&"gh-cli".to_string()),
+            "missing gh-cli — dir scan must include it"
         );
-        // _base is not a skill (no SKILL.md) — must be excluded.
         assert!(
-            !names.contains(&"_base".to_string()),
-            "_base should be skipped"
+            names.contains(&"atlassian-cli".to_string()),
+            "missing atlassian-cli — dir scan must include it"
+        );
+        // Underscore-prefixed dirs are not skills — must be excluded if present.
+        assert!(
+            !names.iter().any(|n| n.starts_with('_')),
+            "underscore-prefixed dirs should be skipped"
         );
     }
 }

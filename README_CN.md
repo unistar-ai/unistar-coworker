@@ -27,7 +27,7 @@
 - 运行 **chat**（TUI、CLI、Web），通过 skills + prompts 支持编码、问答与运维（`chat.workspace`）。
 - 使用 **本地 LLM**（Ollama / OpenAI 兼容）做规划、工具调用与摘要；支持命名 profile 与运行时切换。
 - 提供 **工作区工具**（`read_file`、`grep`、`bash_run` 等）；可选 **MCP**（`mcp.servers[]`）。
-- 在需要时集成进程内 **GithubHarness**（`gh` CLI）；PR/CI triage 等运维能力是可选 skill pack，不是产品上限。
+- GitHub / Atlassian 运维走 **CLI skill**（`gh-cli` / `atlassian-cli`）+ `bash_run`，不是进程内工具 harness。
 - **默认安全** — GitHub/MCP mutating 工具走 TUI/Web 审批，除非显式开启 `chat.auto_approve_mutations`。
 
 ---
@@ -68,7 +68,7 @@
 | **工作区** | `read_file`、`grep`、`glob`、`edit_file`、`bash_run`、`python_run` 等；mutating 路径经 LLM 安全审查 |
 | **安全** | GitHub harness / MCP mutating 须经 TUI/Web 审批（除非 `chat.auto_approve_mutations` 或 per-server `approval.mutating: auto`） |
 | **MCP 联邦** | `mcp.servers[]` 支持 stdio + HTTP、lazy 发现、mutating 审批、per-server skills、取消进行中的调用 |
-| **GithubHarness** | 可选进程内 `gh` 调用 GitHub/CI；payload 有 cap |
+| **CLI skills** | `gh-cli` / `atlassian-cli` 经 `bash_run`；Slack/filesystem 等走联邦 MCP |
 | **TUI** | 聊天、审批、日志、配置、全屏聊天 |
 | **Web UI** | `serve` 浏览器聊天、会话、明暗主题、带来源标签的流式工具/reasoning 卡片、审批弹窗、Markdown 导出 |
 | **Store** | JSON（默认）或 SQLite：审批、聊天会话、审计日志；`store migrate` 与 `store compact` 命令 |
@@ -145,7 +145,7 @@ cargo build
 # 二进制：target/debug/unistar-coworker
 ```
 
-> [unistar-mcp](../unistar-mcp) 是独立 GitHub MCP 产品（Go）；coworker **运行时不需要** 也**不会启动**它 — GitHub 始终走进程内 `GithubHarness`。
+> GitHub 走 **`gh-cli`** skill + `bash_run`（`gh`）。不要为 coworker 单独跑 GitHub MCP。
 
 ---
 
@@ -251,20 +251,16 @@ GitHub / MCP mutating 工具进 **审批** 队列（除非 `chat.auto_approve_mu
 | 默认 | TUI |
 | `serve [--bind ADDR]` | Web UI + API + WebSocket |
 | `chat [--once MSG] [--session UUID] [--list-sessions]` | 交互或单次聊天 |
-| `report ci --repo owner/name [--since-days 7] [--json]` | CI 效率报告（需 GitHub harness + `--repo`） |
+
 | `store migrate --from json --to sqlite --source DIR --dest FILE` | 迁移 store 后端 |
 | `store compact [--audit-days 90] [--dry-run]` | 清理旧审计与遗留 store 文件 |
 | `skills list` | 打印 skill 目录 |
 
-### GitHub 工具
+### Chat 工具
 
-PR：`pr_list_open`、`pr_get_overview`、`pr_get_status`、`pr_get_diff`、`pr_list_changed_files`、`pr_diff_risk_scan`、`pr_create_backport` …
+原生工具 schema 在 [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs)（SSOT）。概述见 [`docs/tools.md`](./docs/tools.md)。
 
-CI：`ci_analyze_pr_failures`、`ci_get_run_summary`、`ci_get_failed_logs`、`ci_rerun_workflow` …
-
-Meta：`tool_search`、`tool_list`、`tool_describe`、`tool_call`、`resource_read`（`github://`、`pr://`、`ci://`）。
-
-实现：[`crates/core/src/github/harness.rs`](./crates/core/src/github/harness.rs)。工具名 SSOT：[`skills/_base/TOOLS.md`](./skills/_base/TOOLS.md) + [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs)。
+GitHub / Atlassian 走 CLI skill（`gh-cli`、`atlassian-cli`）+ `bash_run`，不再有 in-process harness 工具。
 
 ---
 
@@ -355,16 +351,16 @@ cargo run --release -- store compact --audit-days 180 --dry-run
 
 | 集成 | 配置 | 文档 |
 |------|------|------|
-| **GitHub / CI harness** | `github:`、GitHub ops skills | [skills/github-ops-pack/README.md](skills/github-ops-pack/README.md) |
+| **GitHub / Atlassian CLI** | skills `gh-cli`、`atlassian-cli` | [docs/tools.md](docs/tools.md) |
 | **第三方 MCP** | `mcp.servers[]`（Slack、HTTP、filesystem 等） | [docs/mcp-recipes.md](docs/mcp-recipes.md) |
 
-编写 skill：[skills/_base/SKILL_TEMPLATE.md](skills/_base/SKILL_TEMPLATE.md)。本地模型：[docs/local-models.md](docs/local-models.md)。上下文预算：[docs/context-budget.md](docs/context-budget.md)。
+编写 skill：[docs/tools.md](docs/tools.md)。本地模型：[docs/local-models.md](docs/local-models.md)。上下文预算：[docs/context-budget.md](docs/context-budget.md)。
 
 ---
 
 ## MCP 联邦
 
-GitHub **永远**走进程内 `GithubHarness`。Slack、filesystem 等外部工具走 `mcp.servers[]`：
+GitHub 走 **`gh-cli`** + `bash_run`。Slack、filesystem 等外部工具走 `mcp.servers[]`：
 
 > 分步示例：[docs/mcp-recipes.md](docs/mcp-recipes.md)。
 
@@ -418,7 +414,7 @@ mcp:
 │  unistar-coworker (Rust)                                         │
 │  TUI / Web → Engine → Prompts + Skills → Store                    │
 │                    ↓ LLM              ↓ Approvals                 │
-│  GithubHarness (进程内 gh) + McpPool (可选 MCP)                   │
+│  gh-cli / atlassian-cli (bash_run) + McpPool (可选 MCP)            │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -447,7 +443,7 @@ mcp:
 | **Prompt** | `prompts/chat.md` | Chat system prompt；frontmatter `skills:` 指定默认技巧。编译期内嵌。 |
 | **Harness** | `crates/core/src/agent/`、`crates/core/src/engine/` | 确定性 Rust — MCP 池、审批、token 预算、chat 循环 |
 
-工具名 SSOT：[`skills/_base/TOOLS.md`](./skills/_base/TOOLS.md) + [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs)。
+工具名 SSOT：[`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs) — 见 [`docs/tools.md`](./docs/tools.md)。
 
 详见 [AGENTS.md](./AGENTS.md)。
 
@@ -570,7 +566,7 @@ unistar-coworker/
 │   └── workdir-template/    # 部署种子（coworker.yaml），复制到运行时 .coworker/
 ├── scripts/
 │   └── package.sh           # 构建 web-ui + 二进制、刷新 workdir（打包）
-├── skills/                  # 技巧 skill（SKILL.md）+ _base/TOOLS.md SSOT
+├── skills/                  # 技巧 skill（SKILL.md）
 ├── web-ui/                  # React 18 SPA（Vite + Tailwind + Radix + zustand）
 │   ├── src/                 # TypeScript 源码
 │   └── dist/                # vite build 产物（gitignore，生成）
@@ -599,7 +595,7 @@ unistar-coworker/
 
 ## 贡献
 
-请先阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [AGENTS.md](./AGENTS.md)：工作流、harness 约定、敏感信息规则、PR 期望。Skill/Prompt 与 crate 同仓；工具名须与 `TOOLS.md`、`tool_catalog.rs` 保持一致。
+请先阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [AGENTS.md](./AGENTS.md)：工作流、harness 约定、敏感信息规则、PR 期望。Skill/Prompt 与 crate 同仓；工具名以 `tool_catalog.rs` 为准（见 [`docs/tools.md`](./docs/tools.md)）。
 
 约定：
 
@@ -608,14 +604,14 @@ unistar-coworker/
 - **测试** — 单测放在模块旁（`mod tests`）；用 `acme/widget` 与合成 JSON；完成后跑 `cargo test`。
 - **仓库内不引入新密钥**；`coworker.yaml` 与 `data/` 已 gitignore。
 - **Mutating 行为** 必须留在审批之后，除非配置显式关闭。
-- 新增 chat 工具时，同步更新 `TOOLS.md`、`tool_catalog.rs` 与测试。
+- 新增 chat 工具时，同步更新 `tool_catalog.rs` 与测试。
 
 ---
 
 ## 相关
 
 - [docs/RPC.md](./docs/RPC.md) — JSONL `rpc` 模式，供脚本与集成使用。
-- [unistar-mcp](../unistar-mcp) — 独立 GitHub MCP（Go）；可选，coworker 运行时不依赖。
+
 - [README.md](./README.md) — English.
 
 ---

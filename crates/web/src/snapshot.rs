@@ -75,12 +75,10 @@ pub struct WebSnapshot {
     pub llm_profile: Option<String>,
     /// Selectable LLM presets (no secrets).
     pub llm_profile_options: Vec<LlmProfileOption>,
-    pub github_ok: bool,
     pub llm_ok: bool,
-    pub github_latency_ms: Option<u128>,
     pub llm_latency_ms: Option<u128>,
     pub mcp_servers: Vec<Value>,
-    /// When true, mutating GitHub/MCP tools run without approval (`chat.auto_approve_mutations`).
+    /// When true, mutating MCP tools run without approval (`chat.auto_approve_mutations`).
     pub auto_approve_mutations: bool,
     /// Default Web UI theme from config (`dark` | `light`); user override in localStorage.
     pub ui_theme: String,
@@ -273,9 +271,7 @@ pub fn build_snapshot_from(s: &AppState) -> WebSnapshot {
         llm_model: s.config.llm.model.clone(),
         llm_profile: s.config.llm_profile.clone(),
         llm_profile_options: build_llm_profile_options(s),
-        github_ok: s.github_ok,
         llm_ok: s.llm_ok,
-        github_latency_ms: s.github_latency_ms,
         llm_latency_ms: s.llm_latency_ms,
         mcp_servers: s
             .mcp_servers

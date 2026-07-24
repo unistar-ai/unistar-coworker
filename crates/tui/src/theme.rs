@@ -272,7 +272,6 @@ pub fn status_line(
     th: ThemePalette,
     busy: bool,
     status: &str,
-    github_ok: bool,
     llm_ok: bool,
     alert_note: &str,
 ) -> Line<'static> {
@@ -288,13 +287,6 @@ pub fn status_line(
         Span::styled(
             status.to_string(),
             Style::default().fg(th.text).bg(th.surface),
-        ),
-        Span::styled(" │ gh ", Style::default().fg(th.border).bg(th.surface)),
-        Span::styled(
-            if github_ok { "ok" } else { "opt" },
-            Style::default()
-                .fg(if github_ok { th.ok } else { th.muted })
-                .bg(th.surface),
         ),
         Span::styled(" │ llm ", Style::default().fg(th.border).bg(th.surface)),
         Span::styled(

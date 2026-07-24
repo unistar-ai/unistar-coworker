@@ -28,7 +28,6 @@ const META_TOOLS: &[&str] = &[
     "tool_search",
     "tool_describe",
     "tool_call",
-    "resource_read",
     "skill_load",
 ];
 
@@ -47,298 +46,10 @@ const PRELOAD_NATIVE_TOOLS: &[&str] = &[
     "write_file",
     "web_fetch",
 ];
-const MUTATING_TOOLS: &[&str] = &[
-    "ci_rerun_workflow",
-    "pr_create_backport",
-    "pr_post_comment",
-    "issue_add_label",
-    "notify_post_slack",
-];
+const MUTATING_TOOLS: &[&str] = &[];
 
-/// Read-only + meta + mutating tools the chat harness may route.
+/// Read-only + meta tools the chat harness may route.
 const TOOLS: &[ToolSpec] = &[
-    ToolSpec {
-        name: "pr_get_overview",
-        blurb: "PR snapshot (status, CI, file counts)",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_list_changed_files",
-        blurb: "Changed files with +/- line counts",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_get_diff",
-        blurb: "Unified diff (full or single path)",
-        required: &["repo", "pr_number"],
-        optional: &["path", "max_bytes"],
-    },
-    ToolSpec {
-        name: "repo_get_info",
-        blurb: "Repo metadata (default branch, labels, topics)",
-        required: &["repo"],
-        optional: &["label_limit"],
-    },
-    ToolSpec {
-        name: "pr_list_open",
-        blurb: "Open PRs (newest first)",
-        required: &["repo"],
-        optional: &["author", "limit"],
-    },
-    ToolSpec {
-        name: "pr_list_waiting_review",
-        blurb: "CI-green PRs waiting for review",
-        required: &["repo"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "pr_get_merge_blockers",
-        blurb: "Why a PR cannot merge",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_list_merge_ready",
-        blurb: "Merge-ready PRs (CI green, approved)",
-        required: &["repo"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "pr_list_merge_blocked",
-        blurb: "CI green but blocked PRs",
-        required: &["repo"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "pr_draft_ci_comment",
-        blurb: "Draft CI failure PR comment",
-        required: &["repo", "pr_number", "run_id"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_list_large",
-        blurb: "Mega-PR filter by file/line thresholds",
-        required: &["repo"],
-        optional: &["min_files", "min_lines", "limit"],
-    },
-    ToolSpec {
-        name: "pr_get_review_state",
-        blurb: "Reviewers and inline comment summary",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_get_review_routing",
-        blurb: "CODEOWNERS-based review routing",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_diff_risk_scan",
-        blurb: "Heuristic diff risk flags",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_get_status",
-        blurb: "Compact mergeability snapshot",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_get_status_batch",
-        blurb: "Batch CI/review for comma-separated PR numbers",
-        required: &["repo", "pr_numbers"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_get_overview_batch",
-        blurb: "Lightweight multi-PR overview (GraphQL, max 5)",
-        required: &["repo", "pr_numbers"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_list_merged",
-        blurb: "Recently merged PRs",
-        required: &["repo"],
-        optional: &["since", "limit"],
-    },
-    ToolSpec {
-        name: "pr_list_backport_candidates",
-        blurb: "Merged PRs labeled needs-backport",
-        required: &["repo"],
-        optional: &["label", "since", "limit"],
-    },
-    ToolSpec {
-        name: "pr_is_docs_only",
-        blurb: "Whether PR is docs-only changes",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_list_stale",
-        blurb: "Stale open PRs",
-        required: &["repo"],
-        optional: &["days", "limit"],
-    },
-    ToolSpec {
-        name: "pr_get_ci_snapshot",
-        blurb: "CI_KIND + failing runs + digest per run (one call)",
-        required: &["repo", "pr_number"],
-        optional: &["max_runs", "include_external"],
-    },
-    ToolSpec {
-        name: "ci_analyze_pr_failures",
-        blurb: "Failing run IDs for a PR",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "ci_get_run_summary",
-        blurb: "Run status + failed job names",
-        required: &["repo", "run_id"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "ci_get_failed_logs",
-        blurb: "Distilled failure logs with synopsis (job/step/test/FP)",
-        required: &["repo", "run_id"],
-        optional: &["job_id", "focus", "offset_lines", "max_lines"],
-    },
-    ToolSpec {
-        name: "ci_get_failure_digest",
-        blurb: "Compact failure digest with verdict + excerpt",
-        required: &["repo", "run_id"],
-        optional: &["job_id"],
-    },
-    ToolSpec {
-        name: "ci_list_runs",
-        blurb: "List workflow runs for a branch",
-        required: &["repo"],
-        optional: &["branch", "limit"],
-    },
-    ToolSpec {
-        name: "ci_branch_health",
-        blurb: "Branch CI failure rate and streak",
-        required: &["repo"],
-        optional: &["branch", "limit"],
-    },
-    ToolSpec {
-        name: "ci_workflow_stats",
-        blurb: "Per-workflow CI stats on a branch",
-        required: &["repo"],
-        optional: &["branch", "limit", "top"],
-    },
-    ToolSpec {
-        name: "ci_failure_fingerprint",
-        blurb: "Failure fingerprint for flaky ledger matching",
-        required: &["repo", "run_id"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "policy_classify_failure",
-        blurb: "Rule-based failure class (test/infra/auth/timeout)",
-        required: &["repo", "run_id"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "ci_compare_runs",
-        blurb: "Compare two runs by fingerprint (no full logs)",
-        required: &["repo", "run_id_a", "run_id_b"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "ci_correlate_prs",
-        blurb: "Merged PRs before a failing run (regression-link)",
-        required: &["repo", "run_id"],
-        optional: &["window_days", "limit"],
-    },
-    ToolSpec {
-        name: "ci_get_job_logs",
-        blurb: "Distilled logs for one workflow job",
-        required: &["repo", "run_id", "job_id"],
-        optional: &["offset_lines", "max_lines"],
-    },
-    ToolSpec {
-        name: "ci_list_workflows",
-        blurb: "GitHub Actions workflow names and IDs",
-        required: &["repo"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "ci_list_external_checks",
-        blurb: "External CI checks on a PR (not Actions)",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "ci_get_check_url",
-        blurb: "External check names with details URLs",
-        required: &["repo", "pr_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "issue_list_open",
-        blurb: "Open issues",
-        required: &["repo"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "issue_get",
-        blurb: "Single issue details",
-        required: &["repo", "issue_number"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "issue_search",
-        blurb: "Search issues (GitHub query syntax)",
-        required: &["repo", "query"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "alert_list_open",
-        blurb: "Dependabot / security alerts",
-        required: &["repo"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "alert_summarize_open",
-        blurb: "Dependabot severity rollup",
-        required: &["repo"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "release_list_tags",
-        blurb: "Recent git tags (newest first)",
-        required: &["repo"],
-        optional: &["limit"],
-    },
-    ToolSpec {
-        name: "release_notes_draft",
-        blurb: "Release-notes bullets from merged PRs since tag",
-        required: &["repo"],
-        optional: &["since_tag", "limit"],
-    },
-    ToolSpec {
-        name: "notify_post_slack",
-        blurb: "Post compact Slack message (mutating; needs webhook env)",
-        required: &["text"],
-        optional: &["webhook_url"],
-    },
-    ToolSpec {
-        name: "event_list_recent",
-        blurb: "Recent GitHub webhook events (HTTP mode ingest)",
-        required: &[],
-        optional: &["repo", "kind", "limit"],
-    },
-    ToolSpec {
-        name: "store_list_pending_approvals",
-        blurb: "Pending approval queue",
-        required: &[],
-        optional: &["limit"],
-    },
     ToolSpec {
         name: "ask_user",
         blurb: "Pause and ask the user; pass options[] for choices plus free-text custom answer",
@@ -395,38 +106,32 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "tool_list",
-        blurb: "Lazy MCP: list all remote tools (prefer tool_search)",
+        blurb: "Lazy discovery: list all remote tools (prefer tool_search)",
         required: &[],
         optional: &[],
     },
     ToolSpec {
         name: "tool_list_category",
-        blurb: "Lazy MCP: list tools in one category (CI, PR, …)",
+        blurb: "Lazy discovery: list tools in one category",
         required: &["category"],
         optional: &[],
     },
     ToolSpec {
         name: "tool_search",
-        blurb: "Lazy MCP: search tools by keyword",
+        blurb: "Lazy discovery: search tools by keyword",
         required: &["query"],
         optional: &["limit"],
     },
     ToolSpec {
         name: "tool_describe",
-        blurb: "Lazy MCP: optional full schema for one tool",
+        blurb: "Lazy discovery: optional full schema for one tool",
         required: &["name"],
         optional: &[],
     },
     ToolSpec {
         name: "tool_call",
-        blurb: "Lazy MCP: call business tool by name",
+        blurb: "Lazy discovery: call business tool by name",
         required: &["name", "args"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "resource_read",
-        blurb: "Read MCP resource URI (github://pull/.../ci-snapshot etc.)",
-        required: &["uri"],
         optional: &[],
     },
     ToolSpec {
@@ -436,40 +141,10 @@ const TOOLS: &[ToolSpec] = &[
         optional: &[],
     },
     ToolSpec {
-        name: "ci_rerun_workflow",
-        blurb: "Mutating — harness queues approval on call",
-        required: &["repo", "run_id"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "pr_create_backport",
-        blurb: "Mutating — harness queues approval on call",
-        required: &["repo", "pr_number", "target_branch"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "backport_get_conflict_files",
-        blurb: "Conflict files in backport workspace",
-        required: &["workspace_path"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "backport_suggest_resolution",
-        blurb: "Backport conflict resolution hints",
-        required: &["workspace_path"],
-        optional: &["max_files"],
-    },
-    ToolSpec {
-        name: "pr_post_comment",
-        blurb: "Mutating — harness queues approval on call",
-        required: &["repo", "pr_number", "body"],
-        optional: &[],
-    },
-    ToolSpec {
-        name: "issue_add_label",
-        blurb: "Mutating — harness queues approval on call",
-        required: &["repo", "issue_number", "label"],
-        optional: &[],
+        name: "store_list_pending_approvals",
+        blurb: "Pending approval queue",
+        required: &[],
+        optional: &["limit"],
     },
 ];
 
@@ -590,7 +265,7 @@ impl ToolCatalog {
     }
 
     pub fn format_unknown_tool_nudge(&self, bad: &str) -> String {
-        let fallback = TOOLS.first().map(|t| t.name).unwrap_or("pr_list_open");
+        let fallback = TOOLS.first().map(|t| t.name).unwrap_or("read_file");
         let suggestion = self
             .suggest_tool_name(bad)
             .unwrap_or_else(|| fallback.to_string());
@@ -605,36 +280,15 @@ impl ToolCatalog {
         &self,
         tool_name: &str,
         missing_field: &str,
-        example_value: Option<&str>,
-        example_repo: Option<&str>,
+        _example_value: Option<&str>,
+        _example_repo: Option<&str>,
     ) -> String {
         let mut out = format!(
             "Tool `{tool_name}` is missing required `{missing_field}` in tool_args \
 (use tool_args, not params/args at the top level)."
         );
-        if missing_field == "repo" {
-            out.push_str(
-                "\n**Ask the user** which GitHub repository to use (`owner/name` or a PR URL). \
-Do not invent a repo, and do not retry this tool until they answer.",
-            );
-        } else if missing_field == "pr_number" {
-            out.push_str(
-                "\n**Ask the user** for the PR number (or a PR URL) if it is not already in the conversation. \
-Do not invent a PR number.",
-            );
-        }
         out.push_str(&self.format_required_optional(tool_name));
-        let pr = if missing_field == "pr_number" {
-            example_value.and_then(|v| v.parse::<u32>().ok())
-        } else {
-            None
-        };
-        let run_id = if missing_field == "run_id" {
-            example_value.and_then(|v| v.parse::<i64>().ok())
-        } else {
-            None
-        };
-        out.push_str(&self.format_tool_contract_block(tool_name, pr, run_id, example_repo));
+        out.push_str(&self.format_tool_contract_block(tool_name, None, None, None));
         out
     }
 
@@ -764,28 +418,14 @@ Do not invent a PR number.",
         tool_name: &str,
         missing: &[String],
         tool_args: &Value,
-        pr: Option<u32>,
-        run_id: Option<i64>,
-        repo: Option<&str>,
+        _pr: Option<u32>,
+        _run_id: Option<i64>,
+        _repo: Option<&str>,
     ) -> ErrorEnvelope {
         let fields = missing.join(", ");
-        let try_steps = if missing.iter().any(|f| f == "repo") {
-            vec![
-                "Stop calling tools.".into(),
-                "Ask the user which GitHub repository (`owner/name`) or PR URL to use.".into(),
-                "After they answer, call the tool again with `repo` filled in.".into(),
-            ]
-        } else if missing.iter().any(|f| f == "pr_number") {
-            vec![
-                "Ask the user for the PR number or a PR URL if missing from the conversation."
-                    .into(),
-                format!("Then retry `{tool_name}` with the missing field(s): {fields}"),
-            ]
-        } else {
-            vec![format!("Add required field(s): {fields}")]
-        };
+        let try_steps = vec![format!("Add required field(s): {fields}")];
         let example =
-            serde_json::from_str::<Value>(&example_native_tool_args(tool_name, pr, run_id, repo))
+            serde_json::from_str::<Value>(&example_native_tool_args(tool_name, None, None, None))
                 .ok()
                 .map(|args| {
                     serde_json::json!({
@@ -863,8 +503,8 @@ Do not invent a PR number.",
 
     fn format_actionable_failure_followup(
         &self,
-        tool_name: &str,
-        tool_args: &Value,
+        _tool_name: &str,
+        _tool_args: &Value,
         error_body: &str,
     ) -> String {
         let low = error_body.to_ascii_lowercase();
@@ -877,40 +517,14 @@ Do not invent a PR number.",
                     .and_then(|l| l.strip_prefix("ERROR:"))
                     .map(|rest| rest.split('|').next().unwrap_or("").trim().to_string())
             });
-        let repo = tool_args
-            .get("repo")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
         let mut out = String::from(
             "Args include all required fields — this is not a missing-parameter error.",
         );
         if err_code.as_deref() == Some("NOT_FOUND")
             || low.contains("not found")
             || low.contains("http 404")
-            || low.contains("could not resolve to a repository")
         {
-            out.push_str(
-                "\nGitHub could not find the repo, PR, workflow run, or log for those IDs.",
-            );
-            if !repo.is_empty() {
-                out.push_str(&format!(
-                    "\nConfirm `repo` is correct (got `{repo}`) and you have access via `gh auth status`."
-                ));
-            }
-            if matches!(
-                tool_name,
-                "ci_get_failed_logs" | "ci_get_run_summary" | "ci_failure_fingerprint"
-            ) {
-                out.push_str(
-                    "\nConfirm `run_id` came from `ci_analyze_pr_failures` or `ci_get_run_summary` for the same `repo`.",
-                );
-            }
-            if tool_name == "ci_get_failed_logs" && low.contains("log not found") {
-                out.push_str(
-                    "\nLogs may be pending or expired — try `ci_get_run_summary` before fetching failed logs.",
-                );
-            }
+            out.push_str("\nConfirm IDs, paths, or URLs are correct and you have access.");
         } else if err_code.as_deref() == Some("TRANSIENT")
             || err_code.as_deref() == Some("RATE_LIMIT")
             || low.contains("temporary server error")
@@ -920,9 +534,9 @@ Do not invent a PR number.",
             || low.contains("gateway timeout")
         {
             if err_code.as_deref() == Some("RATE_LIMIT") || low.contains("rate limit") {
-                out.push_str("\nGitHub rate limit — wait at least a minute before retrying.");
+                out.push_str("\nRate limit — wait at least a minute before retrying.");
             } else {
-                out.push_str("\nTransient GitHub error — retry the same call once.");
+                out.push_str("\nTransient error — retry the same call once.");
             }
         } else if err_code.as_deref() == Some("FORBIDDEN")
             || err_code.as_deref() == Some("AUTH")
@@ -931,14 +545,10 @@ Do not invent a PR number.",
             || low.contains("forbidden")
             || low.contains("authentication")
         {
-            out.push_str(
-                "\nPermission or auth error — check GH_TOKEN / `gh auth login` for this repo.",
-            );
-        } else if err_code.as_deref() == Some("EXTERNAL_CI") {
-            out.push_str("\nExternal CI failure — use `ci_list_external_checks`; do not call ci_get_failed_logs.");
+            out.push_str("\nPermission or auth error — check credentials for this service.");
         } else {
             out.push_str(
-                "\nFix the underlying error (wrong IDs, repo, or permissions) or try another tool — required args were already sent.",
+                "\nFix the underlying error (wrong IDs, path, or permissions) or try another tool — required args were already sent.",
             );
         }
         out
@@ -959,7 +569,7 @@ Do not invent a PR number.",
     }
 
     fn format_generic_contract(&self) -> String {
-        let example_tool = TOOLS.first().map(|t| t.name).unwrap_or("pr_list_open");
+        let example_tool = TOOLS.first().map(|t| t.name).unwrap_or("read_file");
         format!(
             "Call `{example_tool}` via the native tool API with arguments like:\n{}\n\
              You may call multiple read-only tools in one turn; mutating tools one at a time with approval.",
@@ -985,7 +595,7 @@ Do not invent a PR number.",
     fn tool_blurb(&self, name: &str) -> Cow<'static, str> {
         spec_by_name(name)
             .map(|s| Cow::Borrowed(s.blurb))
-            .unwrap_or(Cow::Borrowed("MCP tool — see TOOLS.md or tool_describe"))
+            .unwrap_or(Cow::Borrowed("MCP tool — see tool_describe"))
     }
 
     fn resolved_args(&self, name: &str) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -996,90 +606,12 @@ Do not invent a PR number.",
         (req.to_vec(), opt.to_vec())
     }
 
-    fn related_tools(&self, tool: &str) -> Option<String> {
-        let related: &[&str] = match tool {
-            "pr_get_overview" => &["pr_list_changed_files", "pr_get_diff", "pr_list_open"],
-            "pr_list_changed_files" => &["pr_diff_risk_scan", "pr_get_diff", "pr_get_overview"],
-            "ci_analyze_pr_failures" => &[
-                "pr_get_ci_snapshot",
-                "ci_get_run_summary",
-                "ci_failure_fingerprint",
-                "ci_get_failed_logs",
-            ],
-            "pr_get_ci_snapshot" => &["ci_get_failed_logs", "ci_rerun_workflow", "ci_compare_runs"],
-            "ci_get_run_summary" => &[
-                "ci_get_failure_digest",
-                "ci_get_failed_logs",
-                "ci_get_job_logs",
-                "ci_correlate_prs",
-            ],
-            "ci_get_failure_digest" => &[
-                "ci_get_failed_logs",
-                "policy_classify_failure",
-                "ci_rerun_workflow",
-            ],
-            "ci_get_failed_logs" => &["policy_classify_failure", "ci_get_job_logs"],
-            "ci_failure_fingerprint" => &[
-                "ci_get_failure_digest",
-                "policy_classify_failure",
-                "ci_compare_runs",
-                "ci_get_failed_logs",
-            ],
-            "policy_classify_failure" => &[
-                "ci_rerun_workflow",
-                "pr_draft_ci_comment",
-                "ci_get_failed_logs",
-            ],
-            "ci_list_runs" => &[
-                "ci_branch_health",
-                "ci_get_run_summary",
-                "ci_list_workflows",
-            ],
-            "ci_list_workflows" => &["ci_list_runs", "ci_branch_health", "ci_workflow_stats"],
-            "ci_branch_health" => &[
-                "ci_workflow_stats",
-                "ci_get_run_summary",
-                "ci_correlate_prs",
-            ],
-            "ci_workflow_stats" => &["ci_branch_health", "ci_list_runs"],
-            "release_list_tags" => &["release_notes_draft", "pr_list_merged"],
-            "pr_get_merge_blockers" => &["pr_get_review_state", "pr_list_merge_blocked"],
-            "pr_list_merge_ready" => &["pr_list_merge_blocked"],
-            "pr_list_merge_blocked" => &["pr_get_merge_blockers"],
-            "pr_diff_risk_scan" => &["pr_get_diff", "pr_list_large"],
-            "pr_list_large" => &["pr_diff_risk_scan", "pr_get_overview"],
-            "pr_get_review_routing" => &["pr_get_review_state", "pr_list_changed_files"],
-            "ci_list_external_checks" => &["ci_get_check_url"],
-            "ci_get_check_url" => &["ci_list_external_checks"],
-            "backport_get_conflict_files" => &["backport_suggest_resolution"],
-            "backport_suggest_resolution" => &["backport_get_conflict_files"],
-            "alert_list_open" => &["alert_summarize_open"],
-            "alert_summarize_open" => &["alert_list_open"],
-            "ci_rerun_workflow" => &["ci_compare_runs"],
-            "pr_list_open" => &[
-                "pr_get_overview",
-                "pr_list_waiting_review",
-                "pr_get_status_batch",
-            ],
-            "pr_list_waiting_review" => &["pr_get_status_batch", "pr_get_overview_batch"],
-            "pr_get_status_batch" => &["pr_get_overview", "pr_get_overview_batch"],
-            "pr_get_overview_batch" => &["pr_get_overview", "ci_analyze_pr_failures"],
-            _ => return None,
-        };
-        let names: Vec<String> = related
-            .iter()
-            .filter(|t| self.is_known_chat_tool(t))
-            .map(|t| format!("`{t}`"))
-            .collect();
-        if names.is_empty() {
-            None
-        } else {
-            Some(names.join(", "))
-        }
+    fn related_tools(&self, _tool: &str) -> Option<String> {
+        None
     }
 
     fn candidate_names(&self) -> Vec<String> {
-        list_github_tool_names()
+        list_catalog_tool_names()
     }
 
     fn merged_prefixes(&self) -> Vec<String> {
@@ -1113,15 +645,15 @@ Do not invent a PR number.",
     }
 }
 
-/// All GitHub harness tool names from the static catalog.
-pub fn list_github_tool_names() -> Vec<String> {
+/// All catalog tool names from the static TOOLS list.
+pub fn list_catalog_tool_names() -> Vec<String> {
     TOOLS.iter().map(|spec| spec.name.to_string()).collect()
 }
 
 pub fn tool_blurb_for_name(name: &str) -> &'static str {
     spec_by_name(name)
         .map(|s| s.blurb)
-        .unwrap_or("GitHub harness tool")
+        .unwrap_or("Tool — see tool_describe")
 }
 
 pub fn tool_fields_for_name(name: &str) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -1262,203 +794,58 @@ fn inferred_spec_fields(name: &str) -> (&'static [&'static str], &'static [&'sta
     if matches!(name, "tool_call") {
         return (&["name", "args"], &[]);
     }
-    if name == "ci_get_failed_logs" {
-        return (
-            &["repo", "run_id"],
-            &["job_id", "focus", "offset_lines", "max_lines"],
-        );
+    if matches!(name, "tool_search") {
+        return (&["query"], &["limit"]);
     }
-    if name == "ci_get_failure_digest" {
-        return (&["repo", "run_id"], &["job_id"]);
+    if matches!(name, "tool_list_category") {
+        return (&["category"], &[]);
     }
-    if name == "ci_get_run_summary" {
-        return (&["repo", "run_id"], &[]);
+    if matches!(name, "bash_run") {
+        return (&["command"], &["cwd"]);
     }
-    if name == "ci_list_runs" {
-        return (&["repo"], &["branch", "limit"]);
+    if matches!(name, "python_run") {
+        return (&["code"], &["cwd"]);
     }
-    if name == "ci_list_workflows" {
-        return (&["repo"], &["limit"]);
+    if matches!(name, "web_fetch") {
+        return (&["url"], &["mode", "max_chars", "browser"]);
     }
-    if name == "ci_branch_health" {
-        return (&["repo"], &["branch", "limit"]);
+    if matches!(name, "ask_user") {
+        return (&["question"], &["options", "context"]);
     }
-    if name == "ci_workflow_stats" {
-        return (&["repo"], &["branch", "limit", "top"]);
+    if matches!(name, "skill_load") {
+        return (&["name"], &[]);
     }
-    if name == "pr_list_merge_ready" || name == "pr_list_merge_blocked" {
-        return (&["repo"], &["limit"]);
+    if matches!(name, "store_list_pending_approvals") {
+        return (&[], &["limit"]);
     }
-    if name == "pr_draft_ci_comment" {
-        return (&["repo", "pr_number", "run_id"], &[]);
-    }
-    if name == "ci_failure_fingerprint" {
-        return (&["repo", "run_id"], &[]);
-    }
-    if name == "policy_classify_failure" {
-        return (&["repo", "run_id"], &[]);
-    }
-    if name == "ci_compare_runs" {
-        return (&["repo", "run_id_a", "run_id_b"], &[]);
-    }
-    if name == "ci_correlate_prs" {
-        return (&["repo", "run_id"], &["window_days", "limit"]);
-    }
-    if name == "ci_get_job_logs" {
-        return (
-            &["repo", "run_id", "job_id"],
-            &["offset_lines", "max_lines"],
-        );
-    }
-    if name == "ci_list_external_checks" || name == "ci_get_check_url" {
-        return (&["repo", "pr_number"], &[]);
-    }
-    if name == "pr_list_open" {
-        return (&["repo"], &["author", "limit"]);
-    }
-    if name == "repo_get_info" {
-        return (&["repo"], &["label_limit"]);
-    }
-    if name == "pr_list_waiting_review" {
-        return (&["repo"], &["limit"]);
-    }
-    if name == "pr_get_status_batch" || name == "pr_get_overview_batch" {
-        return (&["repo", "pr_numbers"], &[]);
-    }
-    if name == "pr_list_stale" {
-        return (&["repo"], &["days", "limit"]);
-    }
-    if name == "pr_list_merged" {
-        return (&["repo"], &["since", "label", "limit"]);
-    }
-    if name == "pr_get_diff" {
-        return (&["repo", "pr_number"], &["path", "max_bytes"]);
-    }
-    if name == "issue_list_open" || name == "alert_list_open" || name == "alert_summarize_open" {
-        return (&["repo"], &["limit"]);
-    }
-    if name == "issue_get" {
-        return (&["repo", "issue_number"], &[]);
-    }
-    if name == "issue_search" {
-        return (&["repo", "query"], &["limit"]);
-    }
-    if name == "pr_list_backport_candidates" {
-        return (&["repo"], &["label", "since", "limit"]);
-    }
-    if name == "release_list_tags" {
-        return (&["repo"], &["limit"]);
-    }
-    if name == "release_notes_draft" {
-        return (&["repo"], &["since_tag", "limit"]);
-    }
-    if name == "issue_add_label" {
-        return (&["repo", "issue_number", "label"], &[]);
-    }
-    if name == "notify_post_slack" {
-        return (&["text"], &["webhook_url"]);
-    }
-    if name == "event_list_recent" {
-        return (&[], &["repo", "kind", "limit"]);
-    }
-    if name == "backport_get_conflict_files" {
-        return (&["workspace_path"], &[]);
-    }
-    if name == "backport_suggest_resolution" {
-        return (&["workspace_path"], &["max_files"]);
-    }
-    if name == "pr_list_large" {
-        return (&["repo"], &["min_files", "min_lines", "limit"]);
-    }
-    if name == "pr_get_review_state" || name == "pr_diff_risk_scan" {
-        return (&["repo", "pr_number"], &[]);
-    }
-    if name.starts_with("pr_list_") || name == "ci_list_runs" || name == "ci_list_workflows" {
-        return (&["repo"], &[]);
-    }
-    if name.starts_with("pr_") || name.starts_with("ci_analyze") {
-        return (&["repo", "pr_number"], &[]);
-    }
-    if MUTATING_TOOLS.contains(&name) {
-        return match name {
-            "ci_rerun_workflow" => (&["repo", "run_id"] as &[_], &[] as &[_]),
-            "pr_post_comment" => (&["repo", "pr_number", "body"], &[]),
-            "pr_create_backport" => (&["repo", "pr_number", "target_branch"], &[]),
-            _ => (&["repo"], &[]),
-        };
-    }
-    (&["repo"], &[])
+    (&[], &[])
 }
 
 fn example_native_tool_args(
     tool_name: &str,
-    pr_number: Option<u32>,
-    run_id: Option<i64>,
-    example_repo: Option<&str>,
+    _pr_number: Option<u32>,
+    _run_id: Option<i64>,
+    _example_repo: Option<&str>,
 ) -> String {
-    let pr = pr_number.unwrap_or(19263);
-    let run = run_id.unwrap_or(12_345_678);
-    let repo = example_repo.unwrap_or("owner/repo");
     match tool_name {
-        "pr_get_overview"
-        | "pr_get_status"
-        | "pr_get_merge_blockers"
-        | "pr_list_changed_files"
-        | "pr_get_ci_snapshot"
-        | "ci_analyze_pr_failures" => format!("{{\"repo\":\"{repo}\",\"pr_number\":{pr}}}"),
-        "pr_get_diff" => {
-            format!("{{\"repo\":\"{repo}\",\"pr_number\":{pr},\"path\":\"src/lib.rs\"}}")
+        "read_file" => r#"{"path":"src/lib.rs"}"#.to_string(),
+        "grep" => r#"{"pattern":"fn main","path":"."}"#.to_string(),
+        "glob" => r#"{"pattern":"**/*.rs"}"#.to_string(),
+        "edit_file" => {
+            r#"{"path":"src/lib.rs","old_string":"foo","new_string":"bar"}"#.to_string()
         }
-        "pr_list_open" => format!(r#"{{"repo":"{repo}","author":"@me","limit":20}}"#),
-        "repo_get_info" => format!(r#"{{"repo":"{repo}"}}"#),
-        "pr_list_waiting_review"
-        | "pr_list_merge_ready"
-        | "pr_list_merge_blocked"
-        | "pr_list_merged"
-        | "pr_list_stale"
-        | "issue_list_open"
-        | "alert_list_open"
-        | "alert_summarize_open"
-        | "ci_list_runs"
-        | "ci_list_workflows"
-        | "release_list_tags" => format!("{{\"repo\":\"{repo}\"}}"),
-        "release_notes_draft" => format!(r#"{{"repo":"{repo}","since_tag":"v1.0.0"}}"#),
-        "ci_get_run_summary"
-        | "ci_get_failed_logs"
-        | "ci_get_failure_digest"
-        | "ci_failure_fingerprint"
-        | "ci_correlate_prs" => {
-            format!("{{\"repo\":\"{repo}\",\"run_id\":{run}}}")
-        }
-        "ci_get_job_logs" => {
-            format!("{{\"repo\":\"{repo}\",\"run_id\":{run},\"job_id\":999}}")
-        }
-        "pr_draft_ci_comment" => {
-            format!("{{\"repo\":\"{repo}\",\"pr_number\":{pr},\"run_id\":{run}}}")
-        }
-        "ci_compare_runs" => {
-            format!(
-                "{{\"repo\":\"{repo}\",\"run_id_a\":{run},\"run_id_b\":{}}}",
-                run + 1
-            )
-        }
-        "ci_list_external_checks" | "ci_get_check_url" | "pr_get_review_routing" => {
-            format!("{{\"repo\":\"{repo}\",\"pr_number\":{pr}}}")
-        }
-        "pr_get_status_batch" => format!(r#"{{"repo":"{repo}","pr_numbers":"{pr}"}}"#),
-        "pr_get_overview_batch" => format!(r#"{{"repo":"{repo}","pr_numbers":"{pr},99"}}"#),
-        "issue_get" => format!(r#"{{"repo":"{repo}","issue_number":42}}"#),
+        "write_file" => r#"{"path":"notes.txt","content":"hello"}"#.to_string(),
+        "bash_run" => r#"{"command":"cargo test -p core --lib"}"#.to_string(),
+        "python_run" => r#"{"code":"print(1+1)"}"#.to_string(),
+        "web_fetch" => r#"{"url":"https://example.com"}"#.to_string(),
+        "ask_user" => r#"{"question":"Which file should I edit?"}"#.to_string(),
+        "skill_load" => r#"{"name":"code-edit"}"#.to_string(),
+        "tool_search" => r#"{"query":"slack","limit":5}"#.to_string(),
+        "tool_list_category" => r#"{"category":"notifications"}"#.to_string(),
+        "tool_describe" => r#"{"name":"read_file"}"#.to_string(),
+        "tool_call" => r#"{"name":"read_file","args":{"path":"README.md"}}"#.to_string(),
         "store_list_pending_approvals" | "tool_list" => "{}".to_string(),
-        "tool_describe" => r#"{"name":"pr_get_overview"}"#.to_string(),
-        "tool_call" => format!(r#"{{"name":"pr_list_open","args":{{"repo":"{repo}"}}}}"#),
-        "ci_rerun_workflow" => format!("{{\"repo\":\"{repo}\",\"run_id\":{run}}}"),
-        "pr_post_comment" => {
-            format!("{{\"repo\":\"{repo}\",\"pr_number\":{pr},\"body\":\"…\"}}")
-        }
-        "pr_create_backport" => {
-            format!("{{\"repo\":\"{repo}\",\"pr_number\":{pr},\"target_branch\":\"release/3.x\"}}")
-        }
-        other => format!("{{\"repo\":\"{repo}\"}} /* {other} */"),
+        other => format!(r#"{{}} /* {other} */"#),
     }
 }
 
@@ -1506,91 +893,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn suggest_compound_overview_name() {
+    fn suggest_compound_read_file_name() {
         assert_eq!(
             ToolCatalog::new()
-                .suggest_tool_name("pr_get_overview_and_changed_files_combined_for_prs_19264"),
-            Some("pr_get_overview".to_string())
+                .suggest_tool_name("read_file_and_grep_combined_for_src"),
+            Some("read_file".to_string())
         );
     }
 
     #[test]
-    fn salvage_extracts_pr_from_compound_name() {
+    fn salvage_extracts_suffix_from_compound_name() {
         let (name, pr) = ToolCatalog::new()
-            .salvage_hallucinated_tool_name(
-                "pr_get_overview_and_changed_files_combined_for_prs_19264_19263",
-            )
+            .salvage_hallucinated_tool_name("read_file_and_grep_combined_19264")
             .unwrap();
-        assert_eq!(name, "pr_get_overview");
+        assert_eq!(name, "read_file");
         assert_eq!(pr, Some(19264));
     }
 
     #[test]
     fn invalid_nudge_includes_suggestion_and_native_args() {
-        let msg = ToolCatalog::new()
-            .format_invalid_tool_nudge("pr_get_overview_and_changed_files_combined");
-        assert!(msg.contains("Did you mean `pr_get_overview`"));
-        assert!(msg.contains("Call `pr_get_overview`"));
-        assert!(msg.contains("pr_number"));
+        let msg = ToolCatalog::new().format_invalid_tool_nudge("read_file_and_grep_combined");
+        assert!(msg.contains("Did you mean `read_file`"));
+        assert!(msg.contains("Call `read_file`"));
+        assert!(msg.contains("path"));
         assert!(!msg.contains("Session preferred_tools"));
     }
 
     #[test]
-    fn args_nudge_uses_concrete_repo_in_example_json() {
-        let msg = ToolCatalog::new().format_tool_args_nudge(
-            "pr_get_overview",
-            "pr_number",
-            Some("19272"),
-            Some("acme/widget"),
-        );
-        assert!(msg.contains("acme/widget"));
-        assert!(msg.contains("19272"));
-        assert!(!msg.contains("owner/repo"));
-    }
-
-    #[test]
-    fn args_nudge_missing_repo_asks_user() {
-        let msg = ToolCatalog::new().format_tool_args_nudge("pr_list_open", "repo", None, None);
-        assert!(msg.contains("Ask the user"));
-        assert!(msg.contains("owner/name") || msg.contains("PR URL"));
-        assert!(msg.contains("Do not invent"));
-    }
-
-    #[test]
     fn args_nudge_includes_schema() {
-        let msg =
-            ToolCatalog::new().format_tool_args_nudge("pr_get_overview", "pr_number", None, None);
-        assert!(msg.contains("Required tool_args: repo, pr_number"));
-        assert!(msg.contains("Call `pr_get_overview`"));
-        assert!(!msg.contains("from the conversation"));
+        let msg = ToolCatalog::new().format_tool_args_nudge("read_file", "path", None, None);
+        assert!(msg.contains("Required tool_args: path"));
+        assert!(msg.contains("Call `read_file`"));
     }
 
     #[test]
     fn failure_nudge_complete_args_not_missing_param() {
         let args = serde_json::json!({
-            "repo": "acme/widget",
-            "run_id": 26_156_246_609_i64,
-            "max_lines": 80
+            "command": "gh run list --repo acme/widget --limit 5"
         });
-        let err = "tool error: failed to fetch failed logs: repository, PR, or run not found \
-(check the owner/repo and IDs). Details: log not found: 81595615138";
-        let msg = ToolCatalog::new().format_tool_failure_nudge("ci_get_failed_logs", &args, err);
+        let err = "tool error: failed: repository not found (check the owner/repo and IDs)";
+        let msg = ToolCatalog::new().format_tool_failure_nudge("bash_run", &args, err);
         assert!(msg.contains("not a missing-parameter error") || msg.contains("[Harness]"));
-        assert!(!msg.contains("is missing required `repo`"));
-        assert!(msg.contains("gh auth status"));
-        assert!(msg.contains("ci_get_run_summary"));
-    }
-
-    #[test]
-    fn failure_nudge_confirms_repo_on_not_found() {
-        let args = serde_json::json!({
-            "repo": "acme/other",
-            "run_id": 26_156_246_609_i64
-        });
-        let err = "repository, PR, or run not found (check the owner/repo and IDs)";
-        let msg = ToolCatalog::new().format_tool_failure_nudge("ci_get_failed_logs", &args, err);
-        assert!(msg.contains("acme/other"));
-        assert!(!msg.contains("is missing required"));
+        assert!(!msg.contains("is missing required `command`"));
     }
 
     #[test]
@@ -1605,42 +949,27 @@ mod tests {
 
     #[test]
     fn failure_nudge_includes_error_args_and_schema() {
-        let args = serde_json::json!({ "repo": "acme/widget", "pr_number": 1 });
+        let args = serde_json::json!({ "path": "missing.rs" });
         let msg = ToolCatalog::new().format_tool_failure_nudge(
-            "pr_get_overview",
+            "read_file",
             &args,
             "HTTP 404: Not Found",
         );
         assert!(msg.contains("HTTP 404"));
         assert!(msg.contains("[Harness]"));
-        assert!(msg.contains("acme/widget"));
+        assert!(msg.contains("missing.rs"));
         assert!(msg.contains("Example:"));
     }
 
     #[test]
     fn known_tools_in_catalog() {
         let cat = ToolCatalog::new();
-        assert!(cat.is_known_chat_tool("pr_get_overview"));
+        assert!(cat.is_known_chat_tool("read_file"));
         assert!(cat.is_known_chat_tool("store_list_pending_approvals"));
-        assert!(cat.is_known_chat_tool("ci_get_failure_digest"));
-        assert!(cat.is_known_chat_tool("pr_get_ci_snapshot"));
-        assert!(cat.is_known_chat_tool("event_list_recent"));
-        assert!(!cat.is_known_chat_tool("pr_get_overview_and_friends"));
-    }
-
-    #[test]
-    fn stale_lists_optional_days() {
-        let msg = ToolCatalog::new().format_tool_args_nudge("pr_list_stale", "repo", None, None);
-        assert!(msg.contains("days"));
-        assert!(msg.contains("limit"));
-    }
-
-    #[test]
-    fn failed_logs_lists_paging_optional() {
-        let msg =
-            ToolCatalog::new().format_tool_args_nudge("ci_get_failed_logs", "run_id", None, None);
-        assert!(msg.contains("offset_lines"));
-        assert!(msg.contains("max_lines"));
+        assert!(cat.is_known_chat_tool("bash_run"));
+        assert!(cat.is_known_chat_tool("skill_load"));
+        assert!(!is_catalog_tool("pr_get_overview"));
+        assert!(!cat.is_known_chat_tool("read_file_and_friends"));
     }
 
     #[test]
@@ -1652,14 +981,14 @@ mod tests {
     #[test]
     fn warmed_tools_gain_native_schema() {
         let mut warmed = HashSet::new();
-        warmed.insert("pr_get_overview".to_string());
+        warmed.insert("store_list_pending_approvals".to_string());
         let defs =
             ToolCatalog::new().native_tool_definitions_for_session(ChatToolMode::Auto, &warmed);
         let names: Vec<String> = defs
             .iter()
             .filter_map(|d| d.get("function")?.get("name")?.as_str().map(str::to_string))
             .collect();
-        assert!(names.contains(&"pr_get_overview".to_string()));
+        assert!(names.contains(&"store_list_pending_approvals".to_string()));
         assert!(names.contains(&"tool_search".to_string()));
     }
 
@@ -1679,7 +1008,6 @@ mod tests {
         }
         assert!(!names.contains(&"store_list_pending_approvals".to_string()));
         assert!(!names.contains(&"pr_get_overview".to_string()));
-        assert!(!names.contains(&"ci_rerun_workflow".to_string()));
     }
 
     #[test]
@@ -1698,91 +1026,14 @@ mod tests {
         assert!(!is_lazy_native_tool("tool_describe"));
         assert!(!is_lazy_native_tool("pr_post_comment"));
         assert!(!is_lazy_native_tool("pr_get_overview"));
-        assert!(!is_lazy_native_tool("ci_get_failure_digest"));
+        assert!(!is_lazy_native_tool("store_list_pending_approvals"));
     }
 
     #[test]
-    fn suggest_digest_name() {
+    fn suggest_exact_catalog_name() {
         assert_eq!(
-            ToolCatalog::new().suggest_tool_name("ci_get_failure_digest"),
-            Some("ci_get_failure_digest".to_string())
+            ToolCatalog::new().suggest_tool_name("read_file"),
+            Some("read_file".to_string())
         );
-    }
-
-    #[test]
-    fn suggest_compound_overview_still_works() {
-        assert_eq!(
-            ToolCatalog::new().suggest_tool_name("pr_get_overview_and_changed_files"),
-            Some("pr_get_overview".to_string())
-        );
-    }
-
-    /// CI: covered by `cargo test` (no separate workflow step needed).
-    ///
-    /// Compares documented tool names in `skills/_base/TOOLS.md` against the static
-    /// `TOOLS` catalog. Tools documented in TOOLS.md but missing from the catalog
-    /// fail the test; catalog-only tools emit a warning so new harness tools can land
-    /// before docs catch up.
-    #[test]
-    fn tools_md_matches_catalog() {
-        let catalog: HashSet<String> = list_github_tool_names().into_iter().collect();
-        let tools_md_path = crate::repo::repo_root().join("skills/_base/TOOLS.md");
-        let tools_md = std::fs::read_to_string(&tools_md_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", tools_md_path.display()));
-        let documented = parse_tools_md_documented_names(&tools_md);
-
-        let mut missing_from_md: Vec<String> = catalog
-            .iter()
-            .filter(|name| !documented.contains(*name))
-            .cloned()
-            .collect();
-        missing_from_md.sort();
-        if !missing_from_md.is_empty() {
-            eprintln!(
-                "WARN: tools in catalog but not documented in TOOLS.md: {}",
-                missing_from_md.join(", ")
-            );
-        }
-
-        let mut missing_from_catalog: Vec<String> = documented
-            .iter()
-            .filter(|name| !catalog.contains(*name))
-            .cloned()
-            .collect();
-        missing_from_catalog.sort();
-        assert!(
-            missing_from_catalog.is_empty(),
-            "TOOLS.md documents tools missing from catalog: {}",
-            missing_from_catalog.join(", ")
-        );
-    }
-
-    /// Extract documented tool names from TOOLS.md via lightweight regex (not a full MD parser).
-    fn parse_tools_md_documented_names(content: &str) -> HashSet<String> {
-        use regex::Regex;
-
-        let mut names = HashSet::new();
-
-        // `### `pr_get_overview`` and `### `read_file` / `grep` / `glob``
-        let heading = Regex::new(r"(?m)^### (.+)$").expect("heading regex");
-        let backtick = Regex::new(r"`([a-z][a-z0-9_]+)`").expect("backtick regex");
-        for cap in heading.captures_iter(content) {
-            for tool in backtick.captures_iter(&cap[1]) {
-                names.insert(tool[1].to_string());
-            }
-        }
-
-        // Lazy meta-tools table (no per-tool ### headings).
-        if let Some(start) = content.find("## Lazy meta-tools") {
-            let rest = &content[start..];
-            let end = rest[1..].find("\n## ").map(|i| i + 1).unwrap_or(rest.len());
-            let section = &rest[..end];
-            let table_row = Regex::new(r"(?m)^\| `([a-z][a-z0-9_]+)` \|").expect("table regex");
-            for cap in table_row.captures_iter(section) {
-                names.insert(cap[1].to_string());
-            }
-        }
-
-        names
     }
 }

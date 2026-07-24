@@ -1157,10 +1157,6 @@ fn draw_list(
                 ListItem::new(format!("storage: {:?}", state.config.storage.backend)),
                 ListItem::new(format!("llm: {}", state.config.llm.model)),
                 ListItem::new(format!(
-                    "github: {}",
-                    context_panel::format_github_probe(state.github_ok, state.github_latency_ms)
-                )),
-                ListItem::new(format!(
                     "llm probe: {}",
                     context_panel::format_probe_latency(state.llm_ok, state.llm_latency_ms)
                 )),
@@ -1217,15 +1213,7 @@ struct DetailBody {
 
 fn config_connectivity_detail(state: &AppState) -> String {
     const BAR_W: usize = 24;
-    let github_status =
-        context_panel::format_github_probe(state.github_ok, state.github_latency_ms);
     let llm_status = context_panel::format_probe_latency(state.llm_ok, state.llm_latency_ms);
-    let github_bar = state
-        .github_ok
-        .then_some(state.github_latency_ms)
-        .flatten()
-        .map(|ms| format!("\n\n`{}`", context_panel::latency_bar_ms(ms, BAR_W)))
-        .unwrap_or_default();
     let llm_bar = state
         .llm_ok
         .then_some(state.llm_latency_ms)
@@ -1235,24 +1223,14 @@ fn config_connectivity_detail(state: &AppState) -> String {
     format!(
         "## Connectivity\n\n\
         | Service | Endpoint | Status |\n|---|---|---|\n\
-        | GitHub (`gh`) | {} | {} |\n\
         | LLM | {} | {} |\n\n\
         ### Latency (engine start)\n\n\
-        **GitHub** — {github_status}{github_bar}\n\n\
         **LLM** — {llm_status}{llm_bar}\n\n\
         _Bar scale: 0–2000ms_\n\n\
-        GitHub is optional (workspace-only agents need no `gh`). Press **R** to re-probe.\n\n\
-        For PR/CI chat, the agent asks for `owner/repo` or a PR URL when needed — there is no default repo list.",
-        state.config.github.gh_command,
-        if state.github_ok {
-            "ok"
-        } else {
-            "optional / offline"
-        },
+        Press **R** to re-probe.\n\n\
+        For PR/CI chat, load the **gh-cli** skill and use `bash_run`; the agent asks for `owner/repo` or a PR URL when needed.",
         state.config.llm.base_url,
         if state.llm_ok { "ok" } else { "offline" },
-        github_status = github_status,
-        github_bar = github_bar,
         llm_status = llm_status,
         llm_bar = llm_bar,
     )
@@ -1576,7 +1554,6 @@ fn draw_status(frame: &mut ratatui::Frame, area: Rect, state: &AppState, th: The
         th,
         busy,
         &state.status,
-        state.github_ok,
         state.llm_ok,
         auto_approve_note,
     );

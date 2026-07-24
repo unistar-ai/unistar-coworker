@@ -8,8 +8,6 @@ pub mod chat_loop;
 pub mod chat_mutating;
 pub mod chat_readonly;
 pub mod chat_stream;
-pub mod ci_efficiency;
-pub mod ci_runs;
 pub mod context;
 pub mod file_edit_tool;
 pub mod file_text;

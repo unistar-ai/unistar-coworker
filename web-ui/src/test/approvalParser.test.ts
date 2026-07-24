@@ -36,7 +36,7 @@ describe("parseApprovalDescription / approvalReasonLines", () => {
   });
 
   it("shows policy Reason for MCP description", () => {
-    const d = "Chat: MCP list_issues on mcp[github]";
+    const d = "Chat: MCP slack_post_message on mcp[slack]";
     const parsed = parseApprovalDescription(d, "mcp_tool");
     expect(parsed.source).toBe("human");
     expect(approvalReasonLines(parsed)[0]).toMatch(/MCP/);

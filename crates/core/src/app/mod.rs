@@ -192,10 +192,8 @@ pub struct AppState {
     pub engine_busy: bool,
     /// Active background task label while `engine_busy` (shown in status bar).
     pub engine_task_label: Option<String>,
-    pub github_ok: bool,
     pub llm_ok: bool,
-    /// Last MCP `tool_list` round-trip (ms), measured at engine start.
-    pub github_latency_ms: Option<u128>,
+    /// Last LLM probe round-trip (ms), measured at engine start.
     pub llm_latency_ms: Option<u128>,
     /// Federated MCP server status (from `mcp.servers[]`).
     pub mcp_servers: Vec<crate::mcp::McpServerStatus>,
@@ -291,9 +289,7 @@ impl AppState {
             status: "ready".into(),
             engine_busy: false,
             engine_task_label: None,
-            github_ok: false,
             llm_ok: false,
-            github_latency_ms: None,
             llm_latency_ms: None,
             mcp_servers: Vec::new(),
             chat_input: String::new(),
@@ -1469,7 +1465,7 @@ repos: [acme/widget]
             tools_tokens: 800,
             tool_names: vec!["bash_run".into(), "read_file".into()],
             skill_blocks: vec![ContextSkillBlock {
-                name: "github-ops-tone".into(),
+                name: "gh-cli".into(),
                 body: "be concise".into(),
                 tokens: 60,
                 description: "secretary tone".into(),
@@ -1500,7 +1496,7 @@ repos: [acme/widget]
         assert_eq!(ctx.tool_names, vec!["bash_run", "read_file"]);
         assert_eq!(ctx.tools_body, "bash_run / read_file");
         assert_eq!(ctx.skill_blocks.len(), 1);
-        assert_eq!(ctx.skill_blocks[0].name, "github-ops-tone");
+        assert_eq!(ctx.skill_blocks[0].name, "gh-cli");
         assert!(ctx.skill_blocks[0].always);
     }
 
@@ -1754,7 +1750,7 @@ storage: { backend: json, path: ./data }
             .create_chat_session(Some("seeded-skills"), None)
             .await
             .expect("create session");
-        session.runtime_state.loaded_skills = vec!["general-agent-tone".into(), "ci-triage".into()];
+        session.runtime_state.loaded_skills = vec!["general-agent-tone".into(), "gh-cli".into()];
         store
             .update_chat_session(&session)
             .await
@@ -1801,7 +1797,7 @@ repos: [acme/widget]
             .as_ref()
             .expect("context built on cold switch");
         let skill_names: Vec<_> = ctx.skill_blocks.iter().map(|s| s.name.clone()).collect();
-        assert_eq!(skill_names, vec!["general-agent-tone", "ci-triage"]);
+        assert_eq!(skill_names, vec!["general-agent-tone", "gh-cli"]);
         // Skills are loaded from disk with real bodies + token counts, not
         // just names with 0 tokens.
         assert!(

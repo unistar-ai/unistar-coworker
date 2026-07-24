@@ -28,7 +28,7 @@
 10. 对话里可写明 `owner/repo` 或粘贴 PR URL；若未提供，agent 会**主动询问**要用哪个仓库（不会猜测）。
 11. 试用：`./unistar-coworker chat --once "汇总 owner/repo 的 open PR"`  
     或：`./unistar-coworker chat --once "triage https://github.com/owner/repo/pull/42"`  
-    CLI 报告：`./unistar-coworker report ci --repo owner/repo`
+    GitHub 运维：加载 `gh-cli` skill，再用 `bash_run` 跑 `gh`
 12. 阅读 `coworker.example.yaml` 或 [coworker.minimal.yaml](./coworker.minimal.yaml) 了解高级选项。
 
 ---

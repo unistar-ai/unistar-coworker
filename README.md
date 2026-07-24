@@ -27,7 +27,7 @@
 - Runs **chat** (TUI, CLI, Web) with skills + prompts — coding, Q&A, and ops in `chat.workspace`.
 - Uses a **local LLM** (Ollama / OpenAI-compatible) for planning, tool calls, and summarization; supports named profiles and runtime switching.
 - Exposes **workspace tools** (`read_file`, `grep`, `bash_run`, …) for repo-local work; optional **MCP** servers via `mcp.servers[]`.
-- Integrates **GithubHarness** in-process (`gh` CLI) when GitHub/CI is in scope — PR/CI triage and related ops are optional skill packs, not the product ceiling.
+- GitHub/Atlassian ops via **CLI skills** (`gh-cli` / `atlassian-cli`) and `bash_run` — not an in-process tool harness.
 - **Defaults to safety** — GitHub/MCP mutating tools go through TUI/Web approval unless `chat.auto_approve_mutations` is explicitly enabled.
 
 ---
@@ -74,7 +74,7 @@
 | **Workspace** | `read_file`, `grep`, `glob`, `edit_file`, `bash_run`, `python_run`, … in `chat.workspace` with LLM safety review on mutating paths |
 | **Safety** | External mutating tools (GitHub harness, MCP) require TUI/Web approval unless `chat.auto_approve_mutations` or per-server `approval.mutating: auto` |
 | **MCP federation** | `mcp.servers[]` with stdio + HTTP, lazy discovery, mutating approval, per-server skills, cancel in flight |
-| **GithubHarness** | Optional in-process GitHub/CI via `gh`; capped payloads; no MCP subprocess for GitHub |
+| **CLI skills** | `gh-cli` / `atlassian-cli` via `bash_run`; federated MCP for Slack/filesystem/etc. |
 | **TUI** | Chat, approvals, logs, config, full-screen chat |
 | **Web UI** | Browser chat (`serve`), sessions, light/dark theme, streaming tool/reasoning cards, LLM profile switcher, branch regenerate, approval modal, Markdown/JSONL export |
 | **Scripting** | `doctor`, `init`, `rpc` (JSONL stdin/stdout), `export session`, shell completions, stable exit codes (`0/2/3/4`) |
@@ -154,7 +154,7 @@ cargo build
 # Binary: target/debug/unistar-coworker
 ```
 
-> [unistar-mcp](../unistar-mcp) is a **standalone** GitHub MCP server (Go). Coworker does **not** require or spawn it at runtime — GitHub always goes through the in-process `GithubHarness`.
+> GitHub goes through the **`gh-cli`** skill + `bash_run` (`gh`). Do not run a separate GitHub MCP for coworker.
 
 ---
 
@@ -292,7 +292,7 @@ Mutating GitHub and MCP tools enqueue **Approvals** unless `chat.auto_approve_mu
 | `init [--force] [--path FILE] [--llm-url URL]` | Create starter `coworker.yaml` |
 | `export session <UUID> [--format jsonl\|html] [--output FILE]` | Export active chat branch (JSONL or HTML) |
 | `completions {bash,zsh,fish,powershell}` | Shell completion scripts |
-| `report ci --repo owner/name [--repo other/name] [--since-days 7] [--json]` | CI efficiency report (requires GitHub harness) |
+
 | `store migrate --from json --to sqlite --source DIR --dest FILE` | Migrate store backend |
 | `store compact [--audit-days 90] [--dry-run]` | Prune old audit entries and legacy store artifacts |
 | `skills list [--json]` | Print skill catalog |
@@ -314,15 +314,11 @@ printf '%s\n' '{"op":"chat","message":"triage PR #42"}' | unistar-coworker rpc -
 
 See [docs/RPC.md](./docs/RPC.md) for the full protocol (`chat`, `get_state`, `cancel`, `switch_profile`).
 
-### GitHub harness tools
+### Chat tools
 
-PR: `pr_list_open`, `pr_get_overview`, `pr_get_status`, `pr_get_diff`, `pr_list_changed_files`, `pr_diff_risk_scan`, `pr_create_backport`, …
+Native tool schemas live in [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs) (SSOT). Overview: [`docs/tools.md`](./docs/tools.md).
 
-CI: `ci_analyze_pr_failures`, `ci_get_run_summary`, `ci_get_failed_logs`, `ci_rerun_workflow`, …
-
-Meta: `tool_search`, `tool_list`, `tool_describe`, `tool_call`, `resource_read` (`github://`, `pr://`, `ci://`).
-
-Implemented in [`crates/core/src/github/harness.rs`](./crates/core/src/github/harness.rs). Tool names SSOT: [`skills/_base/TOOLS.md`](./skills/_base/TOOLS.md) + [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs).
+GitHub / Atlassian use CLI skills (`gh-cli`, `atlassian-cli`) via `bash_run` — not in-process harness tools.
 
 ---
 
@@ -423,16 +419,16 @@ The core product is a **local-first general agent** (workspace + LLM). These are
 
 | Integration | Config | Docs |
 |-------------|--------|------|
-| **GitHub / CI harness** | `github:`, GitHub ops skills | [skills/github-ops-pack/README.md](skills/github-ops-pack/README.md) |
+| **GitHub / Atlassian CLIs** | skills `gh-cli`, `atlassian-cli` | [docs/tools.md](docs/tools.md) |
 | **Third-party MCP** | `mcp.servers[]` (Slack, HTTP, filesystem, …) | [docs/mcp-recipes.md](docs/mcp-recipes.md) |
 
-Authoring skills: [skills/_base/SKILL_TEMPLATE.md](skills/_base/SKILL_TEMPLATE.md). Local models: [docs/local-models.md](docs/local-models.md). Context budget: [docs/context-budget.md](docs/context-budget.md).
+Authoring skills: [docs/tools.md](docs/tools.md). Local models: [docs/local-models.md](docs/local-models.md). Context budget: [docs/context-budget.md](docs/context-budget.md).
 
 ---
 
 ## MCP federation
 
-GitHub **always** uses the in-process `GithubHarness`. External tools (Slack, filesystem, custom HTTP MCP) use `mcp.servers[]`:
+GitHub uses **`gh-cli`** + `bash_run`. External tools (Slack, filesystem, custom HTTP MCP) use `mcp.servers[]`:
 
 > Step-by-step server examples: [docs/mcp-recipes.md](docs/mcp-recipes.md).
 
@@ -486,7 +482,7 @@ Implementation: [`crates/core/src/mcp/`](./crates/core/src/mcp/).
 │  unistar-coworker (Rust)                                         │
 │  TUI / Web → Engine → Prompts + Skills → Store                    │
 │                    ↓ LLM              ↓ Approvals                 │
-│  GithubHarness (in-process gh) + McpPool (optional MCP)          │
+│  gh-cli / atlassian-cli (bash_run) + McpPool (optional MCP)       │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -515,7 +511,7 @@ Three layers; do not blur responsibilities:
 | **Prompt** | `prompts/chat.md` | Chat system prompt body; `skills:` frontmatter selects default techniques. Embedded at build time. |
 | **Harness** | `crates/core/src/agent/`, `crates/core/src/engine/` | Deterministic Rust — MCP pool, approvals, token budget, chat loop |
 
-Tool names SSOT: [`skills/_base/TOOLS.md`](./skills/_base/TOOLS.md) + [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs).
+Tool names SSOT: [`crates/core/src/agent/tool_catalog.rs`](./crates/core/src/agent/tool_catalog.rs) — see [`docs/tools.md`](./docs/tools.md).
 
 Further detail: [AGENTS.md](./AGENTS.md).
 
@@ -638,7 +634,7 @@ unistar-coworker/
 │   └── workdir-template/    # deploy seed (coworker.yaml) copied to runtime .coworker/
 ├── scripts/
 │   └── package.sh           # build web-ui + binary, refresh workdir (packaging)
-├── skills/                  # Technique skills (SKILL.md) + _base/TOOLS.md SSOT
+├── skills/                  # Technique skills (SKILL.md)
 ├── web-ui/                  # React 18 SPA (Vite + Tailwind + Radix + zustand)
 │   ├── src/                 # TypeScript source
 │   └── dist/                # vite build output (gitignored, generated)
@@ -669,7 +665,7 @@ See [SUPPORT.md](./SUPPORT.md) — **GitHub Issues only** (bug / feature / quest
 
 ## Contributing
 
-Read [CONTRIBUTING.md](./CONTRIBUTING.md) and [AGENTS.md](./AGENTS.md) for the workflow, harness conventions, sensitive-data rules, and PR expectations. Skills and prompts live beside the crate; tool names must stay aligned between `TOOLS.md` and `tool_catalog.rs`.
+Read [CONTRIBUTING.md](./CONTRIBUTING.md) and [AGENTS.md](./AGENTS.md) for the workflow, harness conventions, sensitive-data rules, and PR expectations. Skills and prompts live beside the crate; tool names live in `tool_catalog.rs` (see [`docs/tools.md`](./docs/tools.md)).
 
 Conventions:
 
@@ -678,14 +674,14 @@ Conventions:
 - **Tests** — unit tests live next to modules (`mod tests`); use `acme/widget` and synthetic JSON; run `cargo test` before finishing.
 - **No new secrets** in repo; `coworker.yaml` and `data/` are gitignored.
 - **Mutating behavior** stays behind approval unless config explicitly opts out.
-- When adding a chat tool, update `TOOLS.md`, `tool_catalog.rs`, and tests together.
+- When adding a chat tool, update `tool_catalog.rs` and tests together.
 
 ---
 
 ## Related
 
 - [docs/RPC.md](./docs/RPC.md) — JSONL `rpc` mode for scripts and integrations.
-- [unistar-mcp](../unistar-mcp) — standalone GitHub MCP server (Go); optional, not used by coworker at runtime.
+
 - [README_CN.md](./README_CN.md) — 中文说明.
 
 ---
