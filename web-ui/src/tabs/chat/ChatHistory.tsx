@@ -440,12 +440,16 @@ function MessageView({
 
   // System/meta messages get a centered pill style.
   if (msg.role === "system" || msg.role === "meta") {
-    const cls = /cleared|^new session/i.test(msg.body)
+    const body = msg.body.trim();
+    const cls = /cleared|^new session/i.test(body)
       ? "msg-system system-session"
-      : /approval|denied|approved/i.test(msg.body)
+      : /approval|denied|approved/i.test(body)
         ? "msg-system system-approval"
-        : "msg-system";
-    return <div className={cls}>{msg.body}</div>;
+        : /^cancelled$/i.test(body)
+          ? "msg-system system-cancelled"
+          : "msg-system";
+    const label = /^cancelled$/i.test(body) ? "已取消" : msg.body;
+    return <div className={cls}>{label}</div>;
   }
 
   // Inline embeds (process detail) — body only.

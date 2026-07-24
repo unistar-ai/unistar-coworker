@@ -429,11 +429,15 @@ pub fn bash_safety_reject_envelope(command: &str, review: &BashCommandReview) ->
             if !rt.is_empty() && !risk_types.contains(&rt.to_string()) {
                 risk_types.push(rt.to_string());
             }
-            let desc = i.description.trim();
+            let desc = scrub_review_issue_description(i.description.trim());
             if desc.is_empty() {
-                rt.to_string()
-            } else if rt.is_empty() {
-                desc.to_string()
+                if is_review_meta_risk_type(rt) {
+                    String::new()
+                } else {
+                    rt.to_string()
+                }
+            } else if rt.is_empty() || is_review_meta_risk_type(rt) {
+                desc
             } else {
                 format!("{desc} ({rt})")
             }
@@ -457,7 +461,7 @@ pub fn bash_safety_reject_envelope(command: &str, review: &BashCommandReview) ->
 
     for issue in &review.critical_issues {
         let rt = issue.risk_type.trim();
-        if rt.is_empty() {
+        if rt.is_empty() || is_review_meta_risk_type(rt) {
             continue;
         }
         try_steps = merge_try_steps(
@@ -467,6 +471,9 @@ pub fn bash_safety_reject_envelope(command: &str, review: &BashCommandReview) ->
     }
     if try_steps.is_empty() {
         for rt in &risk_types {
+            if is_review_meta_risk_type(rt) {
+                continue;
+            }
             try_steps = merge_try_steps(try_steps, risk_type_followup_steps(rt, command, ""));
         }
     }
@@ -477,34 +484,44 @@ pub fn bash_safety_reject_envelope(command: &str, review: &BashCommandReview) ->
         ];
     }
 
-    let primary_risk = risk_types.first().map(String::as_str).unwrap_or("UNKNOWN");
+    let primary_risk = risk_types
+        .iter()
+        .find(|rt| !is_review_meta_risk_type(rt))
+        .map(String::as_str)
+        .or_else(|| risk_types.first().map(String::as_str))
+        .unwrap_or("UNKNOWN");
     let code = format!("BASH_SAFETY_{primary_risk}");
 
+    // Only emit an Example when a suggestion is actually a shell command —
+    // advisory English ("Confirm the command…") must not become bash_run args.
     let example = try_steps
         .iter()
-        .find(|s| !s.starts_with("Use ") && !s.starts_with("Replace") && !s.contains("—"))
-        .or_else(|| try_steps.first())
-        .map(|cmd| bash_run_tool_example(cmd, None));
+        .find(|s| suggestion_looks_like_shell_command(s))
+        .map(|s| bash_run_tool_example(&strip_suggestion_command(s), None));
 
     let mut detail = format!(
         "bash_run rejected by LLM safety review for `{command}` (verdict: {}, reason: {})",
         review.verdict, review.reason_code
     );
     for issue in &review.critical_issues {
-        let desc = issue.description.trim();
+        let desc = scrub_review_issue_description(issue.description.trim());
         if !desc.is_empty() {
             detail.push_str("\n- ");
             if issue.line_number > 0 {
                 detail.push_str(&format!("L{}: ", issue.line_number));
             }
-            detail.push_str(desc);
+            detail.push_str(&desc);
             if !issue.code_snippet.trim().is_empty() {
                 detail.push_str(&format!(" (snippet: `{}`)", issue.code_snippet.trim()));
-            } else if !issue.risk_type.trim().is_empty() {
+            } else if !issue.risk_type.trim().is_empty()
+                && !is_review_meta_risk_type(issue.risk_type.trim())
+            {
                 detail.push_str(&format!(" (risk: {})", issue.risk_type.trim()));
             }
         }
     }
+
+    let why = scrub_review_issue_description(&why);
 
     ErrorEnvelope {
         code,
@@ -515,6 +532,123 @@ pub fn bash_safety_reject_envelope(command: &str, review: &BashCommandReview) ->
         example,
         detail: Some(detail),
     }
+}
+
+/// Meta risk labels used when the gate could not parse model JSON — not real
+/// vulnerability classes, so do not attach curl/sudo follow-up tips.
+fn is_review_meta_risk_type(risk_type: &str) -> bool {
+    matches!(
+        risk_type.trim(),
+        "REVIEW_UNPARSEABLE" | "REVIEW_INCOMPLETE"
+    )
+}
+
+/// Drop legacy `Fragment: …` dumps from issue text (older binaries / stored nudges).
+fn scrub_review_issue_description(desc: &str) -> String {
+    let trimmed = desc.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(idx) = trimmed.find("Fragment:") {
+        let before = trimmed[..idx].trim().trim_end_matches(';').trim();
+        if before.is_empty()
+            || before.contains("JSON was unparseable")
+            || before.contains("JSON was incomplete")
+        {
+            return "Safety review output was incomplete — confirm carefully before approving."
+                .into();
+        }
+        return before.to_string();
+    }
+    if trimmed.contains("JSON was unparseable") {
+        return "Safety review output was incomplete — confirm carefully before approving.".into();
+    }
+    trimmed.to_string()
+}
+
+fn suggestion_looks_like_shell_command(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.len() > 240 {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    for prefix in [
+        "confirm ",
+        "if ",
+        "never ",
+        "inspect ",
+        "use ",
+        "replace ",
+        "prefer ",
+        "avoid ",
+        "add ",
+        "verify ",
+        "double-check ",
+        "stick ",
+        "scope ",
+        "remove ",
+        "rewrite ",
+        "download ",
+    ] {
+        if lower.starts_with(prefix) {
+            return false;
+        }
+    }
+    if t.contains('`') {
+        return true;
+    }
+    let first = t.split_whitespace().next().unwrap_or("");
+    matches!(
+        first,
+        "git"
+            | "curl"
+            | "wget"
+            | "rm"
+            | "mv"
+            | "cp"
+            | "cd"
+            | "ls"
+            | "cat"
+            | "head"
+            | "tail"
+            | "find"
+            | "grep"
+            | "rg"
+            | "sed"
+            | "awk"
+            | "python"
+            | "python3"
+            | "node"
+            | "npm"
+            | "cargo"
+            | "make"
+            | "docker"
+            | "gh"
+            | "sudo"
+            | "chmod"
+            | "chown"
+            | "tar"
+            | "unzip"
+            | "echo"
+            | "printf"
+            | "test"
+            | "timeout"
+    ) || t.contains(" && ")
+        || t.contains(" | ")
+}
+
+fn strip_suggestion_command(s: &str) -> String {
+    let t = s.trim();
+    if let Some(start) = t.find('`') {
+        let rest = &t[start + 1..];
+        if let Some(end) = rest.find('`') {
+            let inner = rest[..end].trim();
+            if !inner.is_empty() {
+                return inner.to_string();
+            }
+        }
+    }
+    t.to_string()
 }
 
 pub fn bash_validation_envelope(message: &str, command: Option<&str>) -> ErrorEnvelope {
@@ -1293,6 +1427,37 @@ mod tests {
         assert!(env.example.is_some());
         assert!(env.try_steps[0].contains("curl -sS"));
         assert!(env.format_harness_nudge().starts_with("ERROR:"));
+    }
+
+    #[test]
+    fn safety_reject_unparseable_skips_advisory_example_and_curl_tips() {
+        let review = BashCommandReview {
+            verdict: "REJECT".into(),
+            reason_code: "RISK_FOUND".into(),
+            critical_issues: vec![super::super::bash_tool::BashCriticalIssue {
+                line_number: 1,
+                code_snippet: String::new(),
+                risk_type: "REVIEW_UNPARSEABLE".into(),
+                description:
+                    "Safety review JSON was unparseable; escalated for human approval. Fragment: [1]"
+                        .into(),
+            }],
+            suggestions: vec![
+                "Confirm the command/payload carefully before approving.".into(),
+                "If unsafe, deny and ask for a simpler command.".into(),
+            ],
+        };
+        let env = bash_safety_reject_envelope(
+            "cd /tmp/repo && git log --oneline -20",
+            &review,
+        );
+        assert!(env.example.is_none(), "advisory text must not become bash_run example");
+        assert!(!env.why.contains("Fragment:"));
+        assert!(!env.why.contains("unparseable"));
+        assert!(!env.try_steps.iter().any(|s| s.contains("curl")));
+        let nudge = env.format_harness_nudge();
+        assert!(!nudge.contains("\"command\": \"Confirm"));
+        assert!(!nudge.contains("Fragment:"));
     }
 
     #[test]

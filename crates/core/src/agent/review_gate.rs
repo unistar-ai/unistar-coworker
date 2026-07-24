@@ -57,7 +57,9 @@ pub fn format_review_rejection_description(tool_name: &str, review: &BashCommand
     let issues = if issue_parts.is_empty() {
         rejection_summary_fallback(review)
     } else {
-        issue_parts.join("; ")
+        // Use middle dots — descriptions often contain `;` which the web-ui
+        // historically split on, turning one issue into garbage "suggestions".
+        issue_parts.join(" · ")
     };
     format!("Chat: {tool_name} — LLM safety review REJECT ({issues})")
 }
@@ -143,6 +145,7 @@ mod tests {
         let d = format_review_rejection_description("bash_run", &review);
         assert!(d.contains("Destructive delete"));
         assert!(!d.contains("reason="));
+        assert!(!d.contains("; "), "must not join issues with semicolon");
     }
 
     #[test]

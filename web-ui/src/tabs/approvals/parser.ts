@@ -80,18 +80,11 @@ export function approvalReasonLines(parsed: ParsedApprovalDescription): string[]
   return expandReasonDisplayLines(base);
 }
 
-/** Split dense review blobs into readable bullets (`;`, `#1`/`#2`, numbered lists). */
+/** Split dense review blobs into readable bullets (` · `, `;`, `#1`/`#2`, numbered lists). */
 export function expandReasonDisplayLines(lines: string[]): string[] {
   const out: string[] = [];
   for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    const bySemi = line
-      .split(/\s*;\s*/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const chunks = bySemi.length > 1 ? bySemi : [line];
-    for (const chunk of chunks) {
+    for (const chunk of splitReasonChunk(raw)) {
       const numbered = chunk
         .split(/(?=(?:^|\s)#\d+\b)|(?=(?:^|\s)\d+\.\s+)/)
         .map((s) => s.trim())
@@ -103,8 +96,196 @@ export function expandReasonDisplayLines(lines: string[]): string[] {
       }
     }
   }
-  // Dedupe consecutive identical lines
-  return out.filter((line, i) => line && line !== out[i - 1]);
+  // Dedupe consecutive identical lines; drop empty / pure JSON dumps.
+  return out.filter((line, i) => line && line !== out[i - 1] && !isJsonDumpLine(line));
+}
+
+/** Prefer ` · ` (new formatter), then `;` outside JSON-looking spans. */
+function splitReasonChunk(line: string): string[] {
+  const cleaned = scrubFragmentDump(line);
+  if (!cleaned) return [];
+  if (cleaned.includes(" · ")) {
+    return cleaned
+      .split(/\s*·\s*/)
+      .map((s) => decodeJsonStringEscapes(s.trim()))
+      .filter(Boolean);
+  }
+  return splitSemicolonsOutsideJson(cleaned)
+    .map((s) => decodeJsonStringEscapes(s.trim()))
+    .filter(Boolean);
+}
+
+/** Legacy descriptions embedded `Fragment: [{…}]` after an unparseable-gate message. */
+function scrubFragmentDump(line: string): string {
+  const trimmed = line.trim();
+  if (!trimmed) return "";
+  const fragIdx = trimmed.search(/\bFragment:\s*/i);
+  if (fragIdx < 0) {
+    const fromJson = extractIssueLinesFromJsonBlob(trimmed);
+    if (fromJson.length > 0) return fromJson.join(" · ");
+    return trimmed;
+  }
+  const after = trimmed.slice(fragIdx).replace(/^\s*Fragment:\s*/i, "");
+  const fromJson = extractIssueLinesFromJsonBlob(after);
+  const trailing = trailingSuggestionsAfterJson(after);
+  if (fromJson.length > 0) {
+    // Prefer recovered review issues; drop the "JSON was unparseable" boilerplate.
+    return [...fromJson, ...trailing].join(" · ");
+  }
+  const before = trimmed.slice(0, fragIdx).replace(/[;·]\s*$/, "").trim();
+  return [before, ...trailing].filter(Boolean).join(" · ");
+}
+
+/** Text after a leading JSON array/object in a Fragment dump (real suggestions). */
+function trailingSuggestionsAfterJson(text: string): string[] {
+  const t = text.trim();
+  if (!t.startsWith("[") && !t.startsWith("{")) {
+    return splitSemicolonsOutsideJson(t).filter(
+      (s) => s && !isJsonDumpLine(s) && !/^Safety review JSON was unparseable/i.test(s),
+    );
+  }
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (ch === "\\") {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{" || ch === "[") depth += 1;
+    else if (ch === "}" || ch === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        const rest = t.slice(i + 1).replace(/^[\s;·]+/, "").trim();
+        if (!rest) return [];
+        return splitSemicolonsOutsideJson(rest).filter(
+          (s) => s && !isJsonDumpLine(s),
+        );
+      }
+    }
+  }
+  return [];
+}
+
+function extractIssueLinesFromJsonBlob(text: string): string[] {
+  const t = text.trim();
+  if (!t.includes("{") && !t.includes("[")) return [];
+  // Try whole blob as JSON first.
+  try {
+    const parsed = JSON.parse(t.endsWith("...") ? t.slice(0, -3) : t);
+    return issueLinesFromUnknownJson(parsed);
+  } catch {
+    // Fall through — pull string fields with a loose scan.
+  }
+  const out: string[] = [];
+  const riskRe =
+    /"risk_type"\s*:\s*"([^"]+)"[\s\S]*?"description"\s*:\s*"((?:\\.|[^"\\])*)"/gi;
+  let m: RegExpExecArray | null;
+  while ((m = riskRe.exec(t)) !== null) {
+    const risk = m[1].trim();
+    const desc = decodeJsonStringEscapes(m[2]).trim();
+    if (desc) out.push(risk ? `${risk}: ${desc}` : desc);
+  }
+  if (out.length > 0) return out;
+  const descOnly = /"description"\s*:\s*"((?:\\.|[^"\\])*)"/gi;
+  while ((m = descOnly.exec(t)) !== null) {
+    const desc = decodeJsonStringEscapes(m[1]).trim();
+    if (desc && !/^Safety review JSON was unparseable/i.test(desc)) {
+      out.push(desc);
+    }
+  }
+  return out;
+}
+
+function issueLinesFromUnknownJson(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap(issueLinesFromUnknownJson);
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    if (Array.isArray(obj.critical_issues)) {
+      return issueLinesFromUnknownJson(obj.critical_issues);
+    }
+    const risk =
+      typeof obj.risk_type === "string" ? obj.risk_type.trim() : "";
+    const desc =
+      typeof obj.description === "string" ? obj.description.trim() : "";
+    if (desc) return [risk ? `${risk}: ${desc}` : desc];
+  }
+  return [];
+}
+
+function isJsonDumpLine(line: string): boolean {
+  const t = line.trim();
+  if (/^Fragment:/i.test(t)) return true;
+  if (/^[\[{]/.test(t) && /"risk_type"|"line_number"|"code_snippet"/.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+function splitSemicolonsOutsideJson(text: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (const ch of text) {
+    if (inString) {
+      cur += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === "\\") {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      depth += 1;
+      cur += ch;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+      continue;
+    }
+    if (ch === ";" && depth === 0) {
+      const t = cur.trim();
+      if (t) parts.push(t);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  const t = cur.trim();
+  if (t) parts.push(t);
+  return parts.length > 0 ? parts : [text];
+}
+
+function decodeJsonStringEscapes(s: string): string {
+  return s.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    return Number.isFinite(code) ? String.fromCharCode(code) : _;
+  });
 }
 
 function stripLeadingEnumMarker(s: string): string {
@@ -124,7 +305,7 @@ export function classifyReasonDisplayItems(lines: string[]): ReasonDisplayItem[]
   let sawPrimary = false;
   for (const line of expanded) {
     const risk = line.match(
-      /^(HIGH_RISK_COMMAND|SECURITY_VULNERABILITY|AI_HALLUCINATION|MISSING_ERROR_HANDLING)\s*:\s*([\s\S]+)$/i,
+      /^(HIGH_RISK_COMMAND|SECURITY_VULNERABILITY|AI_HALLUCINATION|MISSING_ERROR_HANDLING|REVIEW_UNPARSEABLE|REVIEW_INCOMPLETE)\s*:\s*([\s\S]+)$/i,
     );
     if (risk) {
       items.push({
@@ -205,17 +386,26 @@ function humanApprovalReason(toolName: string, raw: string): string {
 }
 
 function splitApprovalReasonBody(body: string): string[] {
-  let parts = body
-    .split(/\s*;\s*/)
-    .map((s) => normalizeApprovalIssueText(s.trim()))
+  const normalized = scrubFragmentDump(body);
+  if (!normalized) return [];
+
+  if (normalized.includes(" · ")) {
+    return normalized
+      .split(/\s*·\s*/)
+      .map((s) => normalizeApprovalIssueText(decodeJsonStringEscapes(s.trim())))
+      .filter(Boolean);
+  }
+
+  let parts = splitSemicolonsOutsideJson(normalized)
+    .map((s) => normalizeApprovalIssueText(decodeJsonStringEscapes(s.trim())))
     .filter(Boolean);
 
-  if (parts.length === 0 && body.length > 0) {
-    parts = [normalizeApprovalIssueText(body)];
-  } else if (parts.length === 1 && body.length > 100) {
-    const sentences = body
-      .split(/(?<=[。；!！?？])\s+/)
-      .map((s) => normalizeApprovalIssueText(s.trim()))
+  if (parts.length === 0 && normalized.length > 0) {
+    parts = [normalizeApprovalIssueText(decodeJsonStringEscapes(normalized))];
+  } else if (parts.length === 1 && normalized.length > 100) {
+    const sentences = normalized
+      .split(/(?<=[。！!？?])\s+/)
+      .map((s) => normalizeApprovalIssueText(decodeJsonStringEscapes(s.trim())))
       .filter(Boolean);
     if (sentences.length > 1) {
       parts = sentences;

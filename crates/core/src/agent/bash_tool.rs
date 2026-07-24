@@ -254,37 +254,51 @@ pub fn parse_bash_review_response_for_tool(
 }
 
 /// When review JSON cannot be parsed, treat as REJECT so chat queues human approval.
+///
+/// Never put raw JSON fragments into user-facing `description` — the approval UI
+/// joins issues with separators and would otherwise dump garbage into Suggestions.
 pub fn review_gate_unparseable_as_reject(raw: &str) -> BashCommandReview {
     if let Some(review) = salvage_partial_review_json(raw) {
         if !review.is_approved() {
             return review;
         }
     }
-    let fragment = truncate_chars(raw.trim(), 220);
-    let saw_reject = raw.to_ascii_lowercase().contains("\"verdict\"")
-        && raw.to_ascii_lowercase().contains("reject");
-    let description = if saw_reject {
-        format!(
-            "Safety review returned REJECT but JSON was incomplete/invalid. Fragment: {fragment}"
-        )
-    } else {
-        format!(
-            "Safety review JSON was unparseable; escalated for human approval. Fragment: {fragment}"
-        )
-    };
+    // Even without a clear verdict, prefer salvaged issue/suggestion text over a
+    // "Fragment: {…}" dump that breaks the approval Reason UI.
+    let mut issues = salvage_critical_issues(raw);
+    let mut suggestions = salvage_string_array_field(raw, "suggestions");
+    if issues.is_empty() {
+        let saw_reject = raw.to_ascii_lowercase().contains("\"verdict\"")
+            && raw.to_ascii_lowercase().contains("reject");
+        issues.push(BashCriticalIssue {
+            line_number: 1,
+            code_snippet: String::new(),
+            // Meta label — harness must not attach curl/sudo SECURITY tips.
+            risk_type: "REVIEW_UNPARSEABLE".into(),
+            description: if saw_reject {
+                "Safety review returned REJECT but the response was incomplete — confirm carefully before approving."
+                    .into()
+            } else {
+                "Safety review output was incomplete; escalated for human approval — confirm carefully before approving."
+                    .into()
+            },
+        });
+    }
+    if suggestions.is_empty() {
+        suggestions = vec![
+            "Confirm the command/payload carefully before approving.".into(),
+            "If unsafe, deny and ask for a simpler command.".into(),
+        ];
+    }
+    tracing::debug!(
+        fragment = %truncate_chars(raw.trim(), 220),
+        "review gate unparseable; escalating as REJECT without exposing raw fragment"
+    );
     BashCommandReview {
         verdict: "REJECT".into(),
         reason_code: "RISK_FOUND".into(),
-        critical_issues: vec![BashCriticalIssue {
-            line_number: 1,
-            code_snippet: String::new(),
-            risk_type: "SECURITY_VULNERABILITY".into(),
-            description,
-        }],
-        suggestions: vec![
-            "Confirm the command/payload carefully before approving.".into(),
-            "If unsafe, deny and ask for a simpler command.".into(),
-        ],
+        critical_issues: issues,
+        suggestions,
     }
 }
 
@@ -307,28 +321,157 @@ fn salvage_partial_review_json(content: &str) -> Option<BashCommandReview> {
     } else {
         "RISK_FOUND"
     };
-    let description = extract_json_string_field(content, "description")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            "Safety review rejected this action (JSON body was truncated or invalid)."
-                .to_string()
-        });
-    let risk_type = extract_json_string_field(content, "risk_type")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "SECURITY_VULNERABILITY".into());
-    Some(BashCommandReview {
-        verdict: verdict.into(),
-        reason_code: reason_code.into(),
-        critical_issues: vec![BashCriticalIssue {
+    let mut issues = salvage_critical_issues(content);
+    if issues.is_empty() {
+        let description = extract_json_string_field(content, "description")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                "Safety review rejected this action (JSON body was truncated or invalid)."
+                    .to_string()
+            });
+        let risk_type = extract_json_string_field(content, "risk_type")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "REVIEW_UNPARSEABLE".into());
+        issues.push(BashCriticalIssue {
             line_number: 1,
             code_snippet: String::new(),
             risk_type,
             description,
-        }],
-        suggestions: vec![
+        });
+    }
+    let mut suggestions = salvage_string_array_field(content, "suggestions");
+    if suggestions.is_empty() {
+        suggestions.push(
             "Confirm carefully before approving — review JSON was incomplete.".into(),
-        ],
+        );
+    }
+    Some(BashCommandReview {
+        verdict: verdict.into(),
+        reason_code: reason_code.into(),
+        critical_issues: issues,
+        suggestions,
     })
+}
+
+/// Pull `critical_issues` entries from truncated/broken review JSON.
+fn salvage_critical_issues(content: &str) -> Vec<BashCriticalIssue> {
+    let mut issues = Vec::new();
+    let mut search_from = 0usize;
+    while search_from < content.len() {
+        let Some(rel) = content[search_from..].find('{') else {
+            break;
+        };
+        let brace = search_from + rel;
+        let Some(obj) = extract_balanced_json_object(&content[brace..]) else {
+            // Unbalanced — try field extraction from the remaining tail once.
+            if let Some(issue) = salvage_issue_fields(&content[brace..]) {
+                if !issue.description.trim().is_empty() {
+                    issues.push(issue);
+                }
+            }
+            break;
+        };
+        let lower = obj.to_ascii_lowercase();
+        let looks_like_issue = lower.contains("\"risk_type\"")
+            || (lower.contains("\"description\"") && lower.contains("\"code_snippet\""));
+        let looks_like_review = lower.contains("\"verdict\"");
+        if looks_like_review && obj.len() >= 2 {
+            // Nested critical_issues live inside the top-level review object.
+            issues.extend(salvage_critical_issues(&obj[1..obj.len() - 1]));
+        } else if looks_like_issue {
+            if let Some(issue) = salvage_issue_fields(&obj) {
+                if !issue.description.trim().is_empty() {
+                    issues.push(issue);
+                }
+            }
+        }
+        search_from = brace + obj.len();
+    }
+    issues
+}
+
+fn salvage_issue_fields(obj: &str) -> Option<BashCriticalIssue> {
+    let risk_type = extract_json_string_field(obj, "risk_type").unwrap_or_default();
+    let description = extract_json_string_field(obj, "description").unwrap_or_default();
+    let code_snippet = extract_json_string_field(obj, "code_snippet").unwrap_or_default();
+    if risk_type.is_empty() && description.is_empty() && code_snippet.is_empty() {
+        return None;
+    }
+    Some(BashCriticalIssue {
+        line_number: 1,
+        code_snippet,
+        risk_type: if risk_type.is_empty() {
+            "REVIEW_UNPARSEABLE".into()
+        } else {
+            risk_type
+        },
+        description: if description.is_empty() {
+            "Review flagged a risk — see COMMAND above.".into()
+        } else {
+            description
+        },
+    })
+}
+
+fn salvage_string_array_field(content: &str, field: &str) -> Vec<String> {
+    let key = format!("\"{field}\"");
+    let Some(idx) = content.find(&key) else {
+        return Vec::new();
+    };
+    let after = content[idx + key.len()..].trim_start();
+    let after = after.strip_prefix(':').unwrap_or(after).trim_start();
+    let Some(rest) = after.strip_prefix('[') else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut chars = rest.chars().peekable();
+    loop {
+        while matches!(chars.peek(), Some(c) if c.is_whitespace() || *c == ',') {
+            chars.next();
+        }
+        match chars.peek() {
+            Some(']') | None => break,
+            Some('"') => {
+                chars.next();
+                let mut s = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => match chars.next() {
+                            Some('n') => s.push('\n'),
+                            Some('t') => s.push('\t'),
+                            Some('r') => s.push('\r'),
+                            Some('"') => s.push('"'),
+                            Some('\\') => s.push('\\'),
+                            Some('u') => {
+                                let hex: String = (0..4).filter_map(|_| chars.next()).collect();
+                                if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                                    if let Some(ch) = char::from_u32(code) {
+                                        s.push(ch);
+                                        continue;
+                                    }
+                                }
+                                s.push('u');
+                                s.push_str(&hex);
+                            }
+                            Some(other) => s.push(other),
+                            None => break,
+                        },
+                        '"' => break,
+                        other => s.push(other),
+                    }
+                }
+                let t = s.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+            }
+            Some(_) => {
+                // Non-string element or truncated — stop.
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn regex_field_is(lower: &str, field: &str, value: &str) -> bool {
@@ -372,6 +515,17 @@ fn extract_json_string_field(text: &str, field: &str) -> Option<String> {
                     Some('r') => out.push('\r'),
                     Some('"') => out.push('"'),
                     Some('\\') => out.push('\\'),
+                    Some('u') => {
+                        let hex: String = (0..4).filter_map(|_| chars.next()).collect();
+                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                            if let Some(ch) = char::from_u32(code) {
+                                out.push(ch);
+                                continue;
+                            }
+                        }
+                        out.push('u');
+                        out.push_str(&hex);
+                    }
                     Some(other) => out.push(other),
                     None => break,
                 },
@@ -825,6 +979,31 @@ Looks safe."#;
         let review = review_gate_unparseable_as_reject("not json at all");
         assert!(!review.is_approved());
         assert!(!review.critical_issues.is_empty());
+        let desc = &review.critical_issues[0].description;
+        assert!(!desc.contains("Fragment:"));
+        assert!(!desc.contains('{'));
+    }
+
+    #[test]
+    fn unparseable_reject_salvages_issue_text_without_fragment_dump() {
+        // Real UI bug: raw critical_issues blob was pasted after "Fragment:" and
+        // then split on `;` into Suggestions.
+        let raw = r#"[{"line_number": 1, "code_snippet": "file /tmp/x", "risk_type": "HIGH_RISK_COMMAND", "description": "\u547d\u4ee4\u7528\u4e86\u7528\u8def\u5f84"}]"#;
+        let review = review_gate_unparseable_as_reject(raw);
+        assert!(!review.is_approved());
+        assert_eq!(review.critical_issues[0].risk_type, "HIGH_RISK_COMMAND");
+        assert!(review.critical_issues[0].description.contains("命令"));
+        assert!(!review.critical_issues[0].description.contains("Fragment:"));
+        assert!(!review.critical_issues[0].description.contains("\\u547d"));
+    }
+
+    #[test]
+    fn extract_json_string_decodes_unicode_escapes() {
+        let raw = r#"{"description":"\u547d\u4ee4\u98ce\u9669"}"#;
+        assert_eq!(
+            extract_json_string_field(raw, "description").as_deref(),
+            Some("命令风险")
+        );
     }
 
     #[test]
