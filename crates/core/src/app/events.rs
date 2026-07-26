@@ -72,6 +72,7 @@ pub async fn apply_event(state: &SharedState, ev: AppEvent) {
                 ChatProgress::ToolStart {
                     name,
                     tool_args_json,
+                    tool_call_id,
                     ..
                 } => {
                     s.set_chat_streaming(None);
@@ -85,6 +86,7 @@ pub async fn apply_event(state: &SharedState, ev: AppEvent) {
                         let idx = s.chat_lines.len();
                         s.push_chat_line(p.display_line());
                         s.record_chat_tool_args(idx, tool_args_json.clone());
+                        s.record_chat_tool_call_id(idx, tool_call_id.clone());
                     }
                 }
                 ChatProgress::ToolProgress { name, detail }
@@ -95,6 +97,7 @@ pub async fn apply_event(state: &SharedState, ev: AppEvent) {
                 ChatProgress::ToolDone {
                     name,
                     output_preview,
+                    tool_call_id,
                     ..
                 } => {
                     s.set_chat_tool_pending(None);
@@ -107,6 +110,7 @@ pub async fn apply_event(state: &SharedState, ev: AppEvent) {
                         let idx = s.chat_lines.len();
                         s.push_chat_line(p.display_line());
                         s.record_chat_tool_output(idx, output_preview.clone());
+                        s.record_chat_tool_call_id(idx, tool_call_id.clone());
                     }
                 }
                 ChatProgress::ApprovalQueued {

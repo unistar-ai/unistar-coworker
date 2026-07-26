@@ -101,7 +101,7 @@ is not truncated).
 | `chat_busy` | bool |
 | `chat_session_id` | string? |
 | `chat_lines` | string[] |
-| `chat_tool_outputs` | map<string,string> | truncated to 8k chars per body |
+| `chat_tool_outputs` | map<string,string> | truncated to 16k chars per body (large results spill via store: SQLite table / JSON files under `chat/tool-outputs/`) |
 | `chat_assistant_ids` | map<string,string> |
 | `chat_history_revision` | u64 |
 | `chat_turn_parts` | object[]? |

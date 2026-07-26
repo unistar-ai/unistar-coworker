@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -142,6 +143,8 @@ pub enum ChatProgress {
         args_short: String,
         /// Full tool args JSON for Web UI (display line stays short).
         tool_args_json: String,
+        /// Native `tool_calls[].id` — pairs Start/Done when multiple same-name tools run in parallel.
+        tool_call_id: String,
     },
     /// Heartbeat while a readonly MCP tool is in flight (elapsed / paging hint).
     ToolProgress {
@@ -155,6 +158,8 @@ pub enum ChatProgress {
         elapsed_ms: u128,
         /// Capped body for TUI expand (see `chat_tool_outputs`).
         output_preview: String,
+        /// Same id as the matching [`Self::ToolStart`] (empty for legacy emitters).
+        tool_call_id: String,
     },
     /// In-progress native tool call label while streaming.
     ToolPending {
@@ -374,6 +379,7 @@ impl ChatProgress {
                 ok,
                 elapsed_ms,
                 output_preview: _,
+                tool_call_id: _,
             } => {
                 let mark = if *ok { "✓" } else { "✗" };
                 if args_short.is_empty() {
@@ -1677,6 +1683,7 @@ from tool results already in context.";
                         progress: &progress,
                         store: store.as_ref(),
                         session_id: &session.id,
+                        workspace: &workspace,
                         llm_messages: &mut llm_messages,
                         duplicate_tool_nudges: &mut duplicate_tool_nudges,
                         duplicate_ui_shown: &mut duplicate_ui_shown,
@@ -1753,6 +1760,7 @@ from tool results already in context.";
                                 progress: &progress,
                                 store: store.as_ref(),
                                 session_id: &session.id,
+                                workspace: &workspace,
                                 llm_messages: &mut llm_messages,
                                 duplicate_tool_nudges: &mut duplicate_tool_nudges,
                                 duplicate_ui_shown: &mut duplicate_ui_shown,
@@ -1818,6 +1826,7 @@ from tool results already in context.";
                             bash: &config.chat.bash,
                             python: &config.chat.python,
                             workspace: &workspace,
+                            session_id: &session_id,
                             llm: Arc::clone(&llm),
                             config: Arc::clone(&config_arc),
                             progress: progress.clone(),
@@ -1882,6 +1891,7 @@ from tool results already in context.";
                                         progress: &progress,
                                         store: store.as_ref(),
                                         session_id: &session.id,
+                                        workspace: &workspace,
                                         llm_messages: &mut llm_messages,
                                         duplicate_tool_nudges: &mut duplicate_tool_nudges,
                                         duplicate_ui_shown: &mut duplicate_ui_shown,
@@ -1933,6 +1943,7 @@ from tool results already in context.";
                             progress: &progress,
                             store: store.as_ref(),
                             session_id: &session.id,
+                            workspace: &workspace,
                             llm_messages: &mut llm_messages,
                             duplicate_tool_nudges: &mut duplicate_tool_nudges,
                             duplicate_ui_shown: &mut duplicate_ui_shown,
@@ -2286,6 +2297,9 @@ async fn apply_approval_resolution(
             detail: detail.clone(),
         },
     );
+    // Close the orphan ToolStart from the pre-approval path so UI status is not
+    // stuck on "running" / 执行中 after the tool already finished.
+    emit_approval_tool_done(progress, tool_name, tool_args, *approved, detail);
     if *approved && crate::agent::review_gate::is_review_gated_tool(tool_name) {
         push_harness_nudge(
             llm_messages,
@@ -2296,6 +2310,41 @@ async fn apply_approval_resolution(
         );
     }
     Ok(())
+}
+
+/// Emit `ToolDone` after approval so transcript/UI can pair it with the earlier `ToolStart`.
+pub(crate) fn emit_approval_tool_done(
+    progress: &Option<broadcast::Sender<AppEvent>>,
+    tool_name: &str,
+    tool_args: &Value,
+    approved: bool,
+    detail: &str,
+) {
+    emit_approval_tool_done_with_id(progress, tool_name, tool_args, approved, detail, "");
+}
+
+pub(crate) fn emit_approval_tool_done_with_id(
+    progress: &Option<broadcast::Sender<AppEvent>>,
+    tool_name: &str,
+    tool_args: &Value,
+    approved: bool,
+    detail: &str,
+    tool_call_id: &str,
+) {
+    if is_flow_activity_tool(tool_name) {
+        return;
+    }
+    emit_progress(
+        progress,
+        ChatProgress::ToolDone {
+            name: tool_name.to_string(),
+            args_short: format_tool_args_short(tool_args),
+            ok: approved,
+            elapsed_ms: 0,
+            output_preview: truncate_chars(detail, 6_000),
+            tool_call_id: tool_call_id.to_string(),
+        },
+    );
 }
 
 /// Legacy / review-gate pauses sometimes stored only the tool result. Inject a
@@ -3119,6 +3168,7 @@ pub(crate) struct ToolRoundState<'a> {
     pub(crate) progress: &'a Option<broadcast::Sender<AppEvent>>,
     pub(crate) store: &'a dyn Store,
     pub(crate) session_id: &'a Uuid,
+    pub(crate) workspace: &'a Path,
     pub(crate) llm_messages: &'a mut Vec<LlmTurnMessage>,
     pub(crate) duplicate_tool_nudges: &'a mut HashMap<String, u32>,
     pub(crate) duplicate_ui_shown: &'a mut HashSet<String>,
@@ -3266,6 +3316,7 @@ async fn handle_llm_review_rejection(
                 detail: detail.clone(),
             },
         );
+        emit_approval_tool_done(progress, tool_name, tool_args, true, &detail);
         tool_calls.push(ToolCallSummary {
             tool_name: format!("approval:{}", queued.tool_name),
             output: detail.clone(),
@@ -3309,7 +3360,7 @@ async fn handle_llm_review_rejection(
             approval_id: queued.id,
             session_id: *session_id,
             tool_name: queued.tool_name.clone(),
-            tool_args_json: tool_args.to_string(),
+            tool_args_json: queued.tool_args_json.clone(),
             description: queued.description.clone(),
             tool_call_id: call_id.to_string(),
         },
@@ -3789,6 +3840,7 @@ mod tests {
             name: "pr_get_overview".into(),
             args_short: "repo=acme/widget, pr=1".into(),
             tool_args_json: r#"{"repo":"acme/widget","pr":1}"#.into(),
+            tool_call_id: "call_1".into(),
         };
         assert_eq!(
             start.display_line(),
@@ -3800,6 +3852,7 @@ mod tests {
             ok: true,
             elapsed_ms: 820,
             output_preview: String::new(),
+            tool_call_id: "call_1".into(),
         };
         assert_eq!(
             done.display_line(),

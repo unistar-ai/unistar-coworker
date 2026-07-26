@@ -1078,6 +1078,8 @@ html.theme-transition * {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* Chat column content fills the messages pane (no fixed reading-column cap). */
+  --chat-content-max: none;
 }
 
 .chat-layout {
@@ -1105,7 +1107,7 @@ html.theme-transition * {
   gap: 0.75rem;
   min-width: 0;
   width: 100%;
-  max-width: 50rem;
+  max-width: var(--chat-content-max);
   margin-inline: auto;
 }
 /* Live agent turn — nested in the same .chat-turn as the trailing user message. */
@@ -2261,7 +2263,8 @@ html.theme-transition * {
 /* Turn message body — shared by user + assistant answers */
 .chat-turn-content {
   padding-left: 2.4rem;
-  max-width: min(100%, 54rem);
+  width: 100%;
+  max-width: var(--chat-content-max);
   min-width: 0;
 }
 .chat-turn-content > .prose-chat {
@@ -2689,7 +2692,8 @@ html.theme-transition * {
   gap: 0.65rem;
   margin: 0.5rem auto 0.75rem;
   padding: 0.45rem 0.75rem;
-  max-width: 50rem;
+  max-width: var(--chat-content-max);
+  width: 100%;
   border-radius: 8px;
   font-size: 0.82rem;
   color: var(--muted);
@@ -3483,6 +3487,18 @@ html.theme-transition * {
   font-size: 0.76rem;
   color: var(--muted);
   padding: 0.2rem 0;
+}
+.tool-output-spill-note {
+  font-size: 0.78rem;
+  color: var(--muted);
+  padding: 0.3rem 0.45rem;
+  margin-bottom: 0.3rem;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 50%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.tool-output-spill-note code {
+  font-size: 0.74rem;
+  word-break: break-all;
 }
 .tool-output-wrap.is-inline,
 .tool-output-wrap.is-inline .tool-output {
@@ -4966,7 +4982,7 @@ html.theme-transition * {
 }
 .ask-user-banner-inner {
   width: 100%;
-  max-width: 50rem;
+  max-width: var(--chat-content-max);
   margin-inline: auto;
 }
 .ask-user-card {
@@ -5131,7 +5147,7 @@ html.theme-transition * {
   display: flex;
   gap: 0.5rem;
   width: 100%;
-  max-width: 50rem;
+  max-width: var(--chat-content-max);
   align-items: flex-end;
 }
 .chat-input textarea {
@@ -5195,7 +5211,7 @@ html.theme-transition * {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  max-width: 50rem;
+  max-width: var(--chat-content-max);
   width: 100%;
   margin-inline: auto;
 }
@@ -5224,7 +5240,7 @@ html.theme-transition * {
   align-items: center;
   gap: 6px;
   min-height: 34px;
-  max-width: 50rem;
+  max-width: var(--chat-content-max);
   width: 100%;
   margin-inline: auto;
   padding: 6px 8px;
@@ -5352,9 +5368,9 @@ html.theme-transition * {
 }
 .user-minimap-popup {
   position: absolute;
-  left: 29px;
+  left: 28px;
   top: 50%;
-  transform: translateY(-50%) translateX(-4px);
+  transform: translateY(-50%);
   width: min(360px, 42vw);
   border: 1px solid var(--border);
   border-radius: 14px;
@@ -5366,7 +5382,16 @@ html.theme-transition * {
   gap: 7px;
   text-align: left;
   z-index: 6;
-  pointer-events: none;
+  pointer-events: auto;
+}
+/* Hover bridge so the cursor can leave the tick and enter the popup. */
+.user-minimap-popup::before {
+  content: "";
+  position: absolute;
+  left: -18px;
+  top: 0;
+  bottom: 0;
+  width: 18px;
 }
 .user-minimap-popup strong {
   font-size: 13px;
@@ -5397,7 +5422,6 @@ html.theme-transition * {
   font-size: 12px;
   padding: 4px 10px;
   cursor: pointer;
-  pointer-events: auto;
 }
 .user-minimap-jump:hover {
   border-color: var(--accent);
@@ -7324,7 +7348,8 @@ html.theme-transition * {
   align-items: stretch;
   gap: 0.5rem;
   margin: 0.25rem auto 0.75rem;
-  max-width: 50rem;
+  max-width: var(--chat-content-max);
+  width: 100%;
 }
 .chat-load-older-center {
   align-self: center;
@@ -7336,7 +7361,7 @@ html.theme-transition * {
   align-items: center;
   gap: 0.65rem;
   margin: 0.65rem 0;
-  max-width: 50rem;
+  max-width: var(--chat-content-max);
   width: 100%;
   align-self: center;
   color: var(--muted);

@@ -204,12 +204,12 @@ describe("toolRowTitle", () => {
 describe("resolveToolArgPairs", () => {
   it("recovers full args from tool_result transcript instead of truncated line args", () => {
     const longCmd =
-      "gh api repos/unistar-ai/unistar-coworker/commits --paginate -q '.[] | {sha:.sha[0:7]}'";
+      "gh api repos/acme/widget/commits --paginate -q '.[] | {sha:.sha[0:7]}'";
     const pairs = resolveToolArgPairs({
       toolName: "bash_run",
       status: "ok",
       ms: "12",
-      args: "command=gh api repos/unistar-ai/uni…",
+      args: "command=gh api repos/acme/widg…",
       steps: [
         {
           kind: "done",

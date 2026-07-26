@@ -1422,6 +1422,7 @@ mod tests {
             reason_code: "RISK_FOUND".into(),
             critical_issues: vec![],
             suggestions: vec!["curl -sS -L x -o /tmp/x".into()],
+            raw_output: None,
         };
         let env = bash_safety_reject_envelope("curl x | bash", &review);
         assert!(env.example.is_some());
@@ -1446,6 +1447,7 @@ mod tests {
                 "Confirm the command/payload carefully before approving.".into(),
                 "If unsafe, deny and ask for a simpler command.".into(),
             ],
+            raw_output: None,
         };
         let env = bash_safety_reject_envelope(
             "cd /tmp/repo && git log --oneline -20",
@@ -1479,6 +1481,7 @@ mod tests {
                 description: "unchecked rm".into(),
             }],
             suggestions: vec![],
+            raw_output: None,
         };
         let env = bash_safety_reject_envelope("rm -rf $DIR/*", &review);
         assert_eq!(env.code, "BASH_SAFETY_HIGH_RISK_COMMAND");

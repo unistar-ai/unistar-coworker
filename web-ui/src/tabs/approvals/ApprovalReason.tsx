@@ -41,6 +41,12 @@ export default function ApprovalReason({
             </ol>
           </div>
         )}
+        {parsed.reviewRaw && (
+          <div className="approval-reason-suggestions">
+            <div className="approval-reason-sublabel">Safety review raw</div>
+            <pre className="approval-payload-pre approval-review-raw">{parsed.reviewRaw}</pre>
+          </div>
+        )}
       </div>
     </div>
   );

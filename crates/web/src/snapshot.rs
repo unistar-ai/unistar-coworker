@@ -9,7 +9,7 @@ use crate::turn_parts::{build_chat_turn_parts, build_history_turn_parts};
 
 const WEB_CONTEXT_MSG_CHARS: usize = 4_000;
 /// Tool output bodies in WS chat patches (full snapshot may still be large on first load).
-const WEB_CHAT_PATCH_TOOL_OUTPUT_CHARS: usize = 8_000;
+const WEB_CHAT_PATCH_TOOL_OUTPUT_CHARS: usize = 16_000;
 
 #[derive(Serialize)]
 pub struct LlmProfileOption {
@@ -727,9 +727,9 @@ storage: {{ backend: json, path: ./data }}
     }
 
     #[test]
-    fn chat_patch_truncates_tool_output_to_8k() {
+    fn chat_patch_truncates_tool_output_to_cap() {
         let mut app = AppState::new(test_config_yaml(false), "coworker.yaml".into());
-        // Insert a tool output well beyond the 8k cap.
+        // Insert a tool output well beyond the patch cap.
         let big = "x".repeat(WEB_CHAT_PATCH_TOOL_OUTPUT_CHARS * 2);
         app.chat_tool_outputs.insert(0, big.clone());
         let patch = build_chat_patch_from(&app);

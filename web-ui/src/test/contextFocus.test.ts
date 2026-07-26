@@ -52,12 +52,12 @@ describe("findContextToolMessageIndex", () => {
 
   it("matches truncated line args with ellipsis against full transcript args", () => {
     const longCmd =
-      "gh api repos/unistar-ai/unistar-coworker/commits --paginate -q '.[] | .sha'";
+      "gh api repos/acme/widget/commits --paginate -q '.[] | .sha'";
     const msgs = [toolMsg("bash_run", { command: longCmd }, "exit: 0\nstdout:\nok")];
     expect(
       findContextToolMessageIndex(msgs, {
         toolName: "bash_run",
-        argsShort: "command=gh api repos/unistar-ai/uni…",
+        argsShort: "command=gh api repos/acme/widg…",
         outputHint: null,
       }),
     ).toBe(0);
@@ -145,7 +145,7 @@ describe("buildContextToolFocus", () => {
           name: "bash_run",
           text: "",
           output: `tool_result(bash_run):
-args: {"command":"gh api repos/unistar-ai/unistar-coworker/commits"}
+args: {"command":"gh api repos/acme/widget/commits"}
 
 ok`,
         },
@@ -153,7 +153,7 @@ ok`,
     });
     expect(focus.toolName).toBe("bash_run");
     expect(focus.argsShort).toContain("command=");
-    expect(focus.argsShort).toContain("gh api repos/unistar-ai");
+    expect(focus.argsShort).toContain("gh api repos/acme");
     expect(focus.argsShort).toMatch(/…$/);
     expect(focus.outputHint).toBe("ok");
   });

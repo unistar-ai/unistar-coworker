@@ -57,6 +57,22 @@ pub trait Store: Send + Sync {
     ) -> Result<()>;
 
     async fn list_chat_sessions(&self, limit: usize) -> Result<Vec<ChatSession>>;
+
+    /// Persist a spilled tool output body. Returns the stable store-relative path
+    /// (`chat/tool-outputs/{session}/{call}.txt`) used in LLM transcripts.
+    async fn put_tool_output(
+        &self,
+        session_id: &Uuid,
+        tool_call_id: &str,
+        body: &str,
+    ) -> Result<String>;
+
+    /// Load a spilled tool output by session + call id.
+    async fn get_tool_output(
+        &self,
+        session_id: &Uuid,
+        tool_call_id: &str,
+    ) -> Result<Option<String>>;
 }
 
 pub fn open_store(cfg: &Config) -> Result<Box<dyn Store>> {

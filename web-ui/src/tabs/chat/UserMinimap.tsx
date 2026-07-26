@@ -66,7 +66,37 @@ export default function UserMinimap({
   );
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [popupKey, setPopupKey] = useState<string | null>(null);
+  const [popupTop, setPopupTop] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
+  const hitRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearLeaveTimer = () => {
+    if (leaveTimerRef.current != null) {
+      clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+  };
+
+  const openPopup = (key: string) => {
+    clearLeaveTimer();
+    setPopupKey(key);
+    const hit = hitRefs.current.get(key);
+    const root = rootRef.current;
+    if (hit && root) {
+      const rootBox = root.getBoundingClientRect();
+      const hitBox = hit.getBoundingClientRect();
+      setPopupTop(hitBox.top - rootBox.top + hitBox.height / 2);
+    }
+  };
+
+  const scheduleClosePopup = () => {
+    clearLeaveTimer();
+    leaveTimerRef.current = setTimeout(() => setPopupKey(null), 160);
+  };
+
+  useEffect(() => () => clearLeaveTimer(), []);
 
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -104,36 +134,49 @@ export default function UserMinimap({
       `[data-you-line="${item.youLineIndex}"]`,
     );
     node?.scrollIntoView({ block: "start", behavior: "smooth" });
+    clearLeaveTimer();
     setPopupKey(null);
   };
 
   const popup = popupKey ? items.find((i) => i.key === popupKey) : null;
 
   return (
-    <div className="chat-user-minimap" aria-label="用户消息导航">
+    <div
+      ref={rootRef}
+      className="chat-user-minimap"
+      aria-label="用户消息导航"
+      onMouseLeave={scheduleClosePopup}
+    >
       <div className="user-minimap-track" ref={trackRef}>
         {items.map((item) => (
           <button
             key={item.key}
             type="button"
+            ref={(el) => {
+              if (el) hitRefs.current.set(item.key, el);
+              else hitRefs.current.delete(item.key);
+            }}
             className={`user-minimap-hit${activeKey === item.key ? " active" : ""}`}
             title={item.userPreview}
             aria-label={item.userPreview}
-            onMouseEnter={() => setPopupKey(item.key)}
-            onMouseLeave={() => setPopupKey((k) => (k === item.key ? null : k))}
-            onFocus={() => setPopupKey(item.key)}
-            onBlur={() => setPopupKey((k) => (k === item.key ? null : k))}
-            onClick={() => {
-              if (popupKey === item.key) jump(item);
-              else setPopupKey(item.key);
-            }}
+            aria-expanded={popupKey === item.key}
+            onMouseEnter={() => openPopup(item.key)}
+            onFocus={() => openPopup(item.key)}
+            onClick={() => jump(item)}
           >
             <span className="user-minimap-bar" aria-hidden="true" />
           </button>
         ))}
       </div>
       {popup && (
-        <div className="user-minimap-popup" role="tooltip">
+        <div
+          className="user-minimap-popup"
+          role="dialog"
+          aria-label="用户消息预览"
+          style={{ top: popupTop }}
+          onMouseEnter={clearLeaveTimer}
+          onMouseLeave={scheduleClosePopup}
+        >
           <strong>{popup.userPreview}</strong>
           <span className="user-minimap-assistant-preview">
             {popup.assistantPreview}

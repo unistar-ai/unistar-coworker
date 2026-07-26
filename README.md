@@ -351,8 +351,8 @@ chat:
   # compaction: ops      # ops | code | generic — or { strategy: ops, summary_model: fast }
   # llm_step_timeout_secs: 180
   # reasoning_only_warn_secs: 30
-  # bash: { timeout_secs: 30, max_output_chars: 16000 }
-  # python: { timeout_secs: 30, max_output_chars: 16000, command: python3 }
+  # bash: { timeout_secs: 30, max_output_chars: 512000 }
+  # python: { timeout_secs: 30, max_output_chars: 512000, command: python3 }
   # web_fetch:
   #   timeout_secs: 30
   #   max_content_chars: 32000

@@ -120,6 +120,32 @@ describe("summarizeToolGroup", () => {
     ];
     expect(summarizeToolGroup(steps).status).toBe("running");
   });
+
+  it("summarizes start + approval resolved as ok (not stuck running)", () => {
+    const steps = [
+      { kind: "start" as const, text: "write_file", index: 0, name: "write_file", args: null },
+      {
+        kind: "approval" as const,
+        text: "approval approved: write_file",
+        index: 1,
+        ok: true,
+      },
+    ];
+    expect(summarizeToolGroup(steps).status).toBe("ok");
+  });
+
+  it("summarizes start + approval denied as err", () => {
+    const steps = [
+      { kind: "start" as const, text: "bash_run", index: 0, name: "bash_run", args: null },
+      {
+        kind: "approval" as const,
+        text: "approval denied: bash_run",
+        index: 1,
+        ok: false,
+      },
+    ];
+    expect(summarizeToolGroup(steps).status).toBe("err");
+  });
 });
 
 describe("splitToolStepGroups", () => {
@@ -144,6 +170,96 @@ describe("splitToolStepGroups", () => {
     expect(groups.length).toBe(2);
     expect(groups[0].find((s) => s.kind === "start")?.name).toBe("tool_a");
     expect(groups[1].find((s) => s.kind === "start")?.name).toBe("tool_b");
+  });
+
+  it("pairs parallel same-name tools by args when completion order matches start", () => {
+    const steps = [
+      {
+        kind: "start" as const,
+        text: "bash_run(command=auth)",
+        index: 0,
+        name: "bash_run",
+        args: "command=acli jira auth status",
+      },
+      {
+        kind: "start" as const,
+        text: "bash_run(command=search)",
+        index: 1,
+        name: "bash_run",
+        args: "command=acli jira workitem search",
+      },
+      {
+        kind: "done" as const,
+        text: "bash_run(command=auth)(100ms)",
+        index: 2,
+        name: "bash_run",
+        args: "command=acli jira auth status",
+        ms: "100",
+        ok: true,
+        output: "exit: 0\nstdout:\nok",
+      },
+      {
+        kind: "done" as const,
+        text: "bash_run(command=search)(200ms)",
+        index: 3,
+        name: "bash_run",
+        args: "command=acli jira workitem search",
+        ms: "200",
+        ok: true,
+        output: "exit: 0\nstdout:\n[]",
+      },
+    ];
+    const groups = splitToolStepGroups(steps);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].find((s) => s.kind === "start")?.args).toContain("auth status");
+    expect(groups[0].find((s) => s.kind === "done")?.output).toContain("ok");
+    expect(groups[1].find((s) => s.kind === "start")?.args).toContain("workitem search");
+    expect(groups[1].find((s) => s.kind === "done")?.output).toContain("[]");
+  });
+
+  it("pairs parallel same-name tools by args when second finishes first", () => {
+    const steps = [
+      {
+        kind: "start" as const,
+        text: "bash_run(command=auth)",
+        index: 0,
+        name: "bash_run",
+        args: "command=acli jira auth status",
+      },
+      {
+        kind: "start" as const,
+        text: "bash_run(command=search)",
+        index: 1,
+        name: "bash_run",
+        args: "command=acli jira workitem search",
+      },
+      {
+        kind: "done" as const,
+        text: "bash_run(command=search)(200ms)",
+        index: 2,
+        name: "bash_run",
+        args: "command=acli jira workitem search",
+        ms: "200",
+        ok: true,
+        output: "exit: 0\nstdout:\n[]",
+      },
+      {
+        kind: "done" as const,
+        text: "bash_run(command=auth)(100ms)",
+        index: 3,
+        name: "bash_run",
+        args: "command=acli jira auth status",
+        ms: "100",
+        ok: true,
+        output: "exit: 0\nstdout:\nok",
+      },
+    ];
+    const groups = splitToolStepGroups(steps);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].find((s) => s.kind === "start")?.args).toContain("workitem search");
+    expect(groups[0].find((s) => s.kind === "done")?.output).toContain("[]");
+    expect(groups[1].find((s) => s.kind === "start")?.args).toContain("auth status");
+    expect(groups[1].find((s) => s.kind === "done")?.output).toContain("ok");
   });
 });
 

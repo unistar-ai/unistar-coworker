@@ -206,6 +206,8 @@ pub struct AppState {
     pub chat_tool_outputs: std::collections::HashMap<usize, String>,
     /// Full tool-call args JSON keyed by the `  → tool(...)` line index in `chat_lines`.
     pub chat_tool_args: std::collections::HashMap<usize, String>,
+    /// Native tool_call id keyed by Start/Done line index — pairs parallel same-name tools.
+    pub chat_tool_call_ids: std::collections::HashMap<usize, String>,
     /// Raw (uncompressed) reasoning trace keyed by index in `chat_lines`.
     /// Populated when LLM reasoning compression was applied; the summary is
     /// in `chat_tool_outputs` at the same index. Absent when no compression.
@@ -298,6 +300,7 @@ impl AppState {
             chat_lines: vec![],
             chat_tool_outputs: std::collections::HashMap::new(),
             chat_tool_args: std::collections::HashMap::new(),
+            chat_tool_call_ids: std::collections::HashMap::new(),
             chat_reasoning_originals: std::collections::HashMap::new(),
             chat_line_times: std::collections::HashMap::new(),
             chat_assistant_ids: std::collections::HashMap::new(),
@@ -397,6 +400,13 @@ impl AppState {
         }
     }
 
+    pub fn record_chat_tool_call_id(&mut self, line_index: usize, tool_call_id: String) {
+        if !tool_call_id.trim().is_empty() {
+            self.chat_tool_call_ids.insert(line_index, tool_call_id);
+            self.bump_chat_history();
+        }
+    }
+
     /// Record the raw (uncompressed) reasoning trace for a transcript line.
     /// Called when LLM reasoning compression was applied; the summary lives in
     /// `chat_tool_outputs` at the same index.
@@ -440,6 +450,7 @@ impl AppState {
     fn reindex_chat_indices(&mut self, drained: usize) {
         self.reindex_chat_tool_outputs(drained);
         self.reindex_chat_tool_args(drained);
+        self.reindex_chat_tool_call_ids(drained);
         if let Some(pending) = self.chat_pending_approval.as_mut() {
             if pending.line_index >= drained {
                 pending.line_index -= drained;
@@ -458,21 +469,26 @@ impl AppState {
 
     /// Update chat transcript after an approval is approved or denied.
     pub fn resolve_chat_approval(&mut self, id: uuid::Uuid, approved: bool, detail: &str) {
-        if let Some(pending) = &self.chat_pending_approval {
-            if pending.id == id && pending.line_index < self.chat_lines.len() {
-                let (mark, verb) = if approved {
-                    ("✓", "approved")
-                } else if detail.to_ascii_lowercase().contains("failed") {
-                    ("✗", "failed")
-                } else {
-                    ("✗", "denied")
-                };
-                self.chat_lines[pending.line_index] =
-                    format!("  {mark} approval {verb}: {}", pending.tool_name);
-                self.chat_pending_approval = None;
-                self.bump_chat_render();
-            }
+        let Some(pending) = &self.chat_pending_approval else {
+            return;
+        };
+        if pending.id != id || pending.line_index >= self.chat_lines.len() {
+            return;
         }
+        let tool_name = pending.tool_name.clone();
+        let line_index = pending.line_index;
+        let (mark, verb) = if approved {
+            ("✓", "approved")
+        } else if detail.to_ascii_lowercase().contains("failed") {
+            ("✗", "failed")
+        } else {
+            ("✗", "denied")
+        };
+        self.chat_lines[line_index] = format!("  {mark} approval {verb}: {tool_name}");
+        self.chat_pending_approval = None;
+        self.bump_chat_render();
+        // Detail line is optional context; ToolDone (when emitted) carries the
+        // canonical completion marker for UI status pairing.
         let mark = if approved { "✓" } else { "✗" };
         self.push_chat_line(format!("  {mark} {detail}"));
     }
@@ -739,6 +755,20 @@ impl AppState {
             .collect();
     }
 
+    fn reindex_chat_tool_call_ids(&mut self, drained: usize) {
+        self.chat_tool_call_ids = self
+            .chat_tool_call_ids
+            .drain()
+            .filter_map(|(idx, id)| {
+                if idx >= drained {
+                    Some((idx - drained, id))
+                } else {
+                    None
+                }
+            })
+            .collect();
+    }
+
     pub fn set_chat_streaming(&mut self, text: Option<String>) {
         self.chat_streaming = text;
         self.bump_chat_render();
@@ -934,6 +964,7 @@ impl AppState {
         self.chat_lines.clear();
         self.chat_tool_outputs.clear();
         self.chat_tool_args.clear();
+        self.chat_tool_call_ids.clear();
         self.chat_reasoning_originals.clear();
         self.chat_line_times.clear();
         self.chat_assistant_ids.clear();
@@ -1110,10 +1141,16 @@ pub async fn load_chat_session_ui_with_limit(
                 if let Some(json) = msg.tool_calls_json.as_deref() {
                     state.record_chat_tool_args(start_idx, json.to_string());
                 }
+                if let Some(id) = msg.tool_call_id.as_deref() {
+                    state.record_chat_tool_call_id(start_idx, id.to_string());
+                }
             }
             let idx = state.chat_lines.len();
             state.push_chat_line_at(chat_message_display_line(msg), msg.ts);
             state.record_chat_tool_output(idx, msg.content.clone());
+            if let Some(id) = msg.tool_call_id.as_deref() {
+                state.record_chat_tool_call_id(idx, id.to_string());
+            }
         } else {
             let idx = state.chat_lines.len();
             state.push_chat_line_at(chat_message_display_line(msg), msg.ts);

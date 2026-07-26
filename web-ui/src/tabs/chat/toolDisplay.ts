@@ -255,13 +255,33 @@ export function toolGroupOutputPreview(
 export function pickToolRowSubtitle(group: ToolGroup): string | undefined {
   const fromArgs = toolArgSubtitle(group.toolName, group.args);
   const fromOutput = toolGroupOutputPreview(group.toolName, group.steps);
+  // Prefer full command/path embedded in the Done transcript so a crossed
+  // Start/Done pair (parallel same-name tools) still shows a matching summary.
+  const fromResolved = (() => {
+    if (
+      !isShellTool(group.toolName) &&
+      group.toolName !== "grep" &&
+      group.toolName !== "read_file" &&
+      group.toolName !== "write_file" &&
+      group.toolName !== "edit_file"
+    ) {
+      return null;
+    }
+    const pairs = resolveToolArgPairs(group);
+    const keys = PRIMARY_ARG_KEYS[group.toolName] || [];
+    for (const key of keys) {
+      const hit = pairs.find((p) => p.key === key)?.value?.trim();
+      if (hit) return truncate(hit, group.toolName === "bash_run" ? 200 : 160);
+    }
+    return null;
+  })();
 
   let line: string | null = null;
   if (group.toolName === "ask_user") {
     line = fromOutput || fromArgs;
     if (line) line = line.replace(/^User answered:\s*/i, "").trim();
   } else if (group.status === "running" || group.status === "pending") {
-    line = fromArgs || fromOutput;
+    line = fromArgs || fromResolved || fromOutput;
   } else if (
     isShellTool(group.toolName) ||
     group.toolName === "grep" ||
@@ -269,7 +289,7 @@ export function pickToolRowSubtitle(group: ToolGroup): string | undefined {
     group.toolName === "write_file" ||
     group.toolName === "edit_file"
   ) {
-    line = fromArgs || fromOutput;
+    line = fromResolved || fromArgs || fromOutput;
   } else {
     line = fromOutput || fromArgs;
   }

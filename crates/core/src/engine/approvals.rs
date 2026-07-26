@@ -109,9 +109,10 @@ async fn execute_file_mutation(item: &crate::store::Approval, tool_name: &str) -
     let payload = item.comment_body.as_deref().ok_or_else(|| {
         CoworkerError::Workflow(format!("{tool_name} approval missing args payload"))
     })?;
-    let args: serde_json::Value = serde_json::from_str(payload).map_err(|e| {
+    let mut args: serde_json::Value = serde_json::from_str(payload).map_err(|e| {
         CoworkerError::Workflow(format!("{tool_name} approval args invalid JSON: {e}"))
     })?;
+    strip_review_raw_debug_field(&mut args);
     let workspace = std::path::PathBuf::from(&item.repo);
     let output = file_tools::execute_mutating_file_tool(&workspace, tool_name, &args)?;
     Ok(format!("{tool_name} approved: {output}"))
@@ -142,9 +143,18 @@ fn approval_args_json(item: &crate::store::Approval, tool_name: &str) -> Result<
     let payload = item.comment_body.as_deref().ok_or_else(|| {
         CoworkerError::Workflow(format!("{tool_name} approval missing args payload"))
     })?;
-    serde_json::from_str(payload).map_err(|e| {
+    let mut args: serde_json::Value = serde_json::from_str(payload).map_err(|e| {
         CoworkerError::Workflow(format!("{tool_name} approval args invalid JSON: {e}"))
-    })
+    })?;
+    strip_review_raw_debug_field(&mut args);
+    Ok(args)
+}
+
+/// `_review_raw` is debug-only metadata attached when LLM review JSON was unparseable.
+fn strip_review_raw_debug_field(args: &mut serde_json::Value) {
+    if let Some(obj) = args.as_object_mut() {
+        obj.remove("_review_raw");
+    }
 }
 
 async fn mark_backport_status(

@@ -7,10 +7,31 @@ import {
   tryPrettyJson,
   looksLikeBashOutput,
   collapseLongOutput,
+  parseToolOutputSpillPath,
   ToolStepOutput,
 } from "../tabs/chat/toolOutput";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
+
+describe("parseToolOutputSpillPath", () => {
+  it("extracts spill path from omitted marker", () => {
+    const text =
+      "head\n\n[… 100 chars omitted — full output at .coworker/data/chat/tool-outputs/sid/cid.txt — use read_file / grep …]\n\ntail";
+    expect(parseToolOutputSpillPath(text)).toBe(
+      ".coworker/data/chat/tool-outputs/sid/cid.txt",
+    );
+  });
+
+  it("extracts store-relative chat/tool-outputs path", () => {
+    const text =
+      "[… 1 chars omitted — full output at chat/tool-outputs/sid/cid.txt — use read_file / grep …]";
+    expect(parseToolOutputSpillPath(text)).toBe("chat/tool-outputs/sid/cid.txt");
+  });
+
+  it("returns null when no spill marker", () => {
+    expect(parseToolOutputSpillPath("exit: 0\nok")).toBeNull();
+  });
+});
 
 describe("collapseLongOutput", () => {
   it("keeps head and tail with an omission marker", () => {

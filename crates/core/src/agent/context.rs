@@ -276,6 +276,22 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Keep head and tail when truncating so errors at the end are not lost.
+pub fn truncate_chars_head_tail(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars < 8 {
+        return truncate_chars(text, max_chars);
+    }
+    let head_n = max_chars / 2;
+    let tail_n = max_chars.saturating_sub(head_n + 1);
+    let head: String = text.chars().take(head_n).collect();
+    let tail: String = text.chars().skip(count.saturating_sub(tail_n)).collect();
+    format!("{head}…{tail}")
+}
+
 /// Compaction strategy for long chat sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionStrategy {
@@ -1606,7 +1622,22 @@ pub fn trim_llm_messages(
         if len > 1 && estimate_messages_tokens(messages) > token_budget {
             let last = messages.len() - 1;
             if llm_message_is_tool_result(&messages[last]) {
-                shrink_tool_result_message(&mut messages[last], compaction);
+                // Never summarize the latest tool result away — keep spill pointer or soft-cap.
+                if crate::agent::tool_output_spill::is_spilled_tool_transcript(
+                    &messages[last].content,
+                ) {
+                    if let Some(stub) =
+                        crate::agent::tool_output_spill::spill_stub_for_compaction(
+                            &messages[last].content,
+                        )
+                    {
+                        messages[last].content = stub;
+                    }
+                } else {
+                    let tool = llm_message_tool_label(&messages[last]);
+                    messages[last].content =
+                        cap_tool_result_for_strategy(compaction, &tool, &messages[last].content);
+                }
             }
         }
         break;
@@ -1745,6 +1776,13 @@ fn demote_orphan_tool_messages(messages: &mut [LlmTurnMessage]) {
 
 fn shrink_tool_result_message(msg: &mut LlmTurnMessage, compaction: CompactionStrategy) {
     let tool = llm_message_tool_label(msg);
+    if crate::agent::tool_output_spill::is_spilled_tool_transcript(&msg.content) {
+        if let Some(stub) = crate::agent::tool_output_spill::spill_stub_for_compaction(&msg.content)
+        {
+            msg.content = stub;
+            return;
+        }
+    }
     if msg.role == "tool" {
         // Keep role:tool + tool_call_id — only shrink content.
         msg.content = summarize_tool_result_for_compaction(compaction, &tool, &msg.content);
@@ -2989,5 +3027,57 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
         assert_eq!(messages[1].role, "user");
         assert!(messages[1].tool_call_id.is_none());
         assert!(messages.iter().all(|m| m.role != "tool"));
+    }
+
+    #[tokio::test]
+    async fn trim_preserves_spill_pointer_instead_of_bash_summarize() {
+        use crate::agent::tool_output_spill::{maybe_spill_tool_output, spill_path_from_transcript};
+        use crate::llm::chat::LlmToolCall;
+        use crate::llm::LlmTurnMessage;
+        use crate::store::json::JsonStore;
+        use tempfile::tempdir;
+        use uuid::Uuid;
+
+        let dir = tempdir().unwrap();
+        let store = JsonStore::open(dir.path().to_path_buf()).unwrap();
+        let sid = Uuid::new_v4();
+        let full = format!("exit: 0\nstdout:\n{}", "PAYLOAD_MARKER_".repeat(800));
+        let spilled = maybe_spill_tool_output(&store, dir.path(), &sid, "call_spill", &full).await;
+        assert!(spilled.spilled);
+        let path = spilled.path_rel.clone().unwrap();
+
+        let mut messages = vec![
+            LlmTurnMessage::new("system", "sys".repeat(3000)),
+            LlmTurnMessage::new("user", "task ".to_string() + &"u".repeat(3000)),
+            LlmTurnMessage::assistant_tool_call(
+                "",
+                vec![LlmToolCall {
+                    id: "call_spill".into(),
+                    name: "bash_run".into(),
+                    arguments: serde_json::json!({"command": "big"}),
+                }],
+            ),
+            LlmTurnMessage::tool_result_with_id(
+                Some("call_spill".into()),
+                "bash_run",
+                format_tool_context_message(
+                    "bash_run",
+                    &serde_json::json!({"command": "big"}),
+                    true,
+                    &spilled.body_for_llm,
+                ),
+            ),
+        ];
+        trim_llm_messages(&mut messages, 400, CompactionStrategy::Code);
+        let joined: String = messages.iter().map(|m| m.content.as_str()).collect();
+        assert!(
+            joined.contains(&path) || spill_path_from_transcript(&joined).is_some(),
+            "spill path must survive trim; got: {}",
+            &joined.chars().take(400).collect::<String>()
+        );
+        assert!(
+            !joined.contains("[summarized tool_result bash_run]"),
+            "must not replace spilled output with bash line-tail summarize"
+        );
     }
 }

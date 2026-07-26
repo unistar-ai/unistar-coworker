@@ -19,12 +19,12 @@ pub const GLOB: &str = "glob";
 pub const EDIT_FILE: &str = "edit_file";
 pub const WRITE_FILE: &str = "write_file";
 
-const READ_FILE_MAX_OUTPUT_CHARS: usize = 32_000;
+const READ_FILE_MAX_OUTPUT_CHARS: usize = 512_000;
 const READ_FILE_DEFAULT_MAX_LINES: u32 = 500;
 const GREP_MAX_MATCHES: usize = 200;
-const GREP_MAX_OUTPUT_CHARS: usize = 16_000;
+const GREP_MAX_OUTPUT_CHARS: usize = 512_000;
 const GLOB_MAX_FILES: usize = 200;
-const GLOB_MAX_OUTPUT_CHARS: usize = 8_000;
+const GLOB_MAX_OUTPUT_CHARS: usize = 64_000;
 
 pub fn is_file_tool(name: &str) -> bool {
     matches!(name, READ_FILE | GREP | GLOB | EDIT_FILE | WRITE_FILE)
@@ -201,17 +201,31 @@ fn read_file(workspace: &Path, args: &Value) -> Result<String> {
         ));
     }
     let text = load_text_file(READ_FILE, &resolved)?;
-    let content = text.content;
+    format_read_file_slice(
+        &display_relative(workspace, &resolved),
+        &text.content,
+        text.line_ending.label(),
+        start_line,
+        max_lines,
+    )
+}
+
+/// Format a `read_file`-style slice from an in-memory body (e.g. SQLite spill).
+pub fn format_read_file_slice(
+    path_label: &str,
+    content: &str,
+    line_ending: &str,
+    start_line: usize,
+    max_lines: usize,
+) -> Result<String> {
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len();
     let start_idx = start_line.saturating_sub(1).min(total);
     let end_idx = (start_idx + max_lines).min(total);
     let mut out = format!(
-        "path: {} (lines {}-{} of {total}) [utf-8, {}]\n",
-        display_relative(workspace, &resolved),
+        "path: {path_label} (lines {}-{} of {total}) [utf-8, {line_ending}]\n",
         start_idx + 1,
         end_idx,
-        text.line_ending.label(),
     );
     for (i, line) in lines[start_idx..end_idx].iter().enumerate() {
         out.push_str(&format!("{}|{line}\n", start_idx + i + 1));
@@ -222,6 +236,51 @@ fn read_file(workspace: &Path, args: &Value) -> Result<String> {
         ));
     }
     Ok(truncate_chars(&out, READ_FILE_MAX_OUTPUT_CHARS))
+}
+
+/// Grep an in-memory body (spilled tool output) with a regex pattern.
+pub fn grep_in_memory(path_label: &str, content: &str, pattern: &str) -> Result<String> {
+    let re = regex::Regex::new(pattern).map_err(|e| {
+        file_err(
+            GREP,
+            "FILE_BAD_REGEX",
+            format!("invalid regex: {e}"),
+            "Fix the pattern",
+        )
+    })?;
+    let mut lines = Vec::new();
+    for (i, line) in content.lines().enumerate() {
+        if re.is_match(line) {
+            lines.push(format!("{}:{}:{line}", path_label, i + 1));
+        }
+        if lines.len() > GREP_MAX_MATCHES {
+            break;
+        }
+    }
+    if lines.len() > GREP_MAX_MATCHES {
+        let omitted = lines.len() - GREP_MAX_MATCHES;
+        lines.truncate(GREP_MAX_MATCHES);
+        lines.push(format!("… and {omitted} more (cap {GREP_MAX_MATCHES})"));
+    }
+    if lines.is_empty() {
+        return Ok(format!("(no matches for `{pattern}` in {path_label})"));
+    }
+    Ok(truncate_chars(&lines.join("\n"), GREP_MAX_OUTPUT_CHARS))
+}
+
+/// Args helpers for spill-backed read_file.
+pub fn read_file_range_args(args: &Value) -> (usize, usize) {
+    let start_line = args
+        .get("start_line")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1) as usize;
+    let max_lines = args
+        .get("max_lines")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(READ_FILE_DEFAULT_MAX_LINES as u64)
+        .clamp(1, 5_000) as usize;
+    (start_line, max_lines)
 }
 
 fn grep(workspace: &Path, args: &Value) -> Result<String> {

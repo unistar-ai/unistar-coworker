@@ -247,8 +247,12 @@ export function summarizeToolGroup(steps: ToolStep[]): ToolGroup {
   const toolName = named?.name || steps.find((s) => s.kind === "start")?.name || "tool";
   const done = [...steps].reverse().find((s) => s.kind === "done");
   const pending = steps.some((s) => s.kind === "approval-pending");
+  const approved = steps.some((s) => s.kind === "approval" && s.ok === true);
+  const denied = steps.some((s) => s.kind === "approval" && s.ok === false);
   let status: ToolGroup["status"] = "neutral";
   if (done) status = done.ok ? "ok" : "err";
+  else if (approved) status = "ok";
+  else if (denied) status = "err";
   else if (pending) status = "pending";
   else if (steps.some((s) => s.kind === "start")) status = "running";
   else if (steps.some((s) => s.kind === "warn")) status = "warn";
@@ -266,8 +270,16 @@ export function splitToolStepGroups(steps: ToolStep[]): ToolStep[][] {
     if (stepList.length) groups.push(stepList);
   };
 
-  const firstPendingStartIndex = (toolName: string | undefined): number => {
+  const matchPendingStart = (done: ToolStep): number => {
+    const toolName = done.name;
     if (!toolName) return -1;
+    // Prefer matching args_short so parallel same-name tools don't cross.
+    if (done.args) {
+      for (let i = 0; i < pending.length; i++) {
+        const start = pending[i].steps.find((s) => s.kind === "start");
+        if (start?.name === toolName && start.args === done.args) return i;
+      }
+    }
     for (let i = 0; i < pending.length; i++) {
       const start = pending[i].steps.find((s) => s.kind === "start");
       if (start?.name === toolName) return i;
@@ -281,7 +293,7 @@ export function splitToolStepGroups(steps: ToolStep[]): ToolStep[][] {
       continue;
     }
     if (step.kind === "done") {
-      const matchIdx = firstPendingStartIndex(step.name);
+      const matchIdx = matchPendingStart(step);
       if (matchIdx >= 0) {
         const group = pending.splice(matchIdx, 1)[0];
         group.steps.push(step);
@@ -292,9 +304,18 @@ export function splitToolStepGroups(steps: ToolStep[]): ToolStep[][] {
       continue;
     }
     if (step.kind === "approval") {
-      const matchIdx = firstPendingStartIndex(step.name);
-      if (matchIdx >= 0) {
-        pending[matchIdx].steps.push(step);
+      let approvalIdx = -1;
+      if (step.name) {
+        for (let i = 0; i < pending.length; i++) {
+          const start = pending[i].steps.find((s) => s.kind === "start");
+          if (start?.name === step.name) {
+            approvalIdx = i;
+            break;
+          }
+        }
+      }
+      if (approvalIdx >= 0) {
+        pending[approvalIdx].steps.push(step);
       } else if (pending.length) {
         pending[pending.length - 1].steps.push(step);
       } else {

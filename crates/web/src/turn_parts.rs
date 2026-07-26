@@ -67,6 +67,11 @@ fn build_process_parts_for_range(s: &AppState, start: usize, end: usize) -> Vec<
         .iter()
         .map(|(k, v)| (*k, v.as_str()))
         .collect();
+    let tool_call_ids: HashMap<usize, &str> = s
+        .chat_tool_call_ids
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
     let originals: HashMap<usize, &str> = s
         .chat_reasoning_originals
         .iter()
@@ -119,7 +124,7 @@ fn build_process_parts_for_range(s: &AppState, start: usize, end: usize) -> Vec<
             steps.push(parse_tool_line(start + i, l, &outputs, &originals));
             i += 1;
         }
-        push_step_parts(&mut parts, steps, &tool_args);
+        push_step_parts(&mut parts, steps, &tool_args, &tool_call_ids);
     }
 
     parts
@@ -247,6 +252,24 @@ fn parse_tool_line(
             .strip_prefix("  ✓ ")
             .or_else(|| line.strip_prefix("  ✗ "))
             .unwrap_or(line);
+        // Approval markers are not tool completions — leave pairing to a real
+        // `✓ tool_name` ToolDone line (or frontend approval-kind status).
+        if body
+            .to_ascii_lowercase()
+            .starts_with("approval ")
+        {
+            return ToolStepLine {
+                index,
+                kind: StepKind::Meta,
+                text: body.to_string(),
+                name: None,
+                args: None,
+                ms: None,
+                ok: Some(ok),
+                output,
+                original: None,
+            };
+        }
         let (name, args, ms) = split_tool_done(body);
         return ToolStepLine {
             index,
@@ -321,6 +344,7 @@ fn push_step_parts(
     parts: &mut Vec<Value>,
     steps: Vec<ToolStepLine>,
     tool_args: &HashMap<usize, &str>,
+    tool_call_ids: &HashMap<usize, &str>,
 ) {
     if steps.is_empty() {
         return;
@@ -348,14 +372,8 @@ fn push_step_parts(
         match step.kind {
             StepKind::Start => pending.push(vec![step]),
             StepKind::Done => {
-                let name = step.name.clone();
-                if let Some(pos) = pending.iter().rposition(|group| {
-                    group
-                        .iter()
-                        .find(|s| s.kind == StepKind::Start)
-                        .and_then(|s| s.name.as_ref())
-                        == name.as_ref()
-                }) {
+                let match_pos = find_pending_start(&pending, &step, tool_call_ids);
+                if let Some(pos) = match_pos {
                     pending[pos].push(step.clone());
                     let finished = pending.remove(pos);
                     parts.push(tool_part_from_group(&finished, tool_args));
@@ -385,6 +403,49 @@ fn push_step_parts(
     for group in pending {
         parts.push(tool_part_from_group(&group, tool_args));
     }
+}
+
+/// Pair Done → Start: prefer `tool_call_id`, then matching args_short, then FIFO by name.
+fn find_pending_start(
+    pending: &[Vec<ToolStepLine>],
+    done: &ToolStepLine,
+    tool_call_ids: &HashMap<usize, &str>,
+) -> Option<usize> {
+    let done_id = tool_call_ids
+        .get(&done.index)
+        .copied()
+        .filter(|id| !id.is_empty());
+    if let Some(cid) = done_id {
+        if let Some(pos) = pending.iter().position(|group| {
+            group
+                .iter()
+                .find(|s| s.kind == StepKind::Start)
+                .and_then(|s| tool_call_ids.get(&s.index).copied())
+                == Some(cid)
+        }) {
+            return Some(pos);
+        }
+    }
+
+    let done_name = done.name.as_deref();
+    let done_args = done.args.as_deref();
+    if let (Some(name), Some(args)) = (done_name, done_args) {
+        if let Some(pos) = pending.iter().position(|group| {
+            let start = group.iter().find(|s| s.kind == StepKind::Start);
+            start.and_then(|s| s.name.as_deref()) == Some(name)
+                && start.and_then(|s| s.args.as_deref()) == Some(args)
+        }) {
+            return Some(pos);
+        }
+    }
+
+    pending.iter().position(|group| {
+        group
+            .iter()
+            .find(|s| s.kind == StepKind::Start)
+            .and_then(|s| s.name.as_ref())
+            == done.name.as_ref()
+    })
 }
 
 fn reasoning_part(index: usize, text: &str, original: Option<&str>) -> Value {
@@ -577,5 +638,63 @@ storage: { backend: json, path: ./data }
         assert!(hist.get("4").is_none()); // in-flight skipped
         let live = build_chat_turn_parts(&app).expect("live");
         assert_eq!(live[0]["kind"], "tool");
+    }
+
+    #[test]
+    fn turn_parts_pairs_parallel_same_name_by_call_id() {
+        let mut app = test_app();
+        app.chat_busy = true;
+        app.push_chat_line("you> tickets");
+        // Start auth then search (parallel bash_run).
+        app.push_chat_line("  → bash_run(command=acli jira auth status)");
+        app.record_chat_tool_args(1, r#"{"command":"acli jira auth status"}"#.into());
+        app.record_chat_tool_call_id(1, "call_auth".into());
+        app.push_chat_line("  → bash_run(command=acli jira workitem search)");
+        app.record_chat_tool_args(2, r#"{"command":"acli jira workitem search"}"#.into());
+        app.record_chat_tool_call_id(2, "call_search".into());
+        // Search finishes first (would cross under LIFO-by-name).
+        app.push_chat_line("  ✓ bash_run(command=acli jira workitem search) (200ms)");
+        app.record_chat_tool_output(
+            3,
+            "tool_result(bash_run)\nargs: {\"command\":\"acli jira workitem search\"}\n\n[]"
+                .into(),
+        );
+        app.record_chat_tool_call_id(3, "call_search".into());
+        app.push_chat_line("  ✓ bash_run(command=acli jira auth status) (100ms)");
+        app.record_chat_tool_output(
+            4,
+            "tool_result(bash_run)\nargs: {\"command\":\"acli jira auth status\"}\n\nok".into(),
+        );
+        app.record_chat_tool_call_id(4, "call_auth".into());
+
+        let parts = build_chat_turn_parts(&app).expect("parts");
+        let tools: Vec<_> = parts.iter().filter(|p| p["kind"] == "tool").collect();
+        assert_eq!(tools.len(), 2);
+        let first_args = tools[0]["group"]["args"].as_str().unwrap_or("");
+        let first_out = tools[0]["group"]["steps"]
+            .as_array()
+            .and_then(|s| s.iter().rev().find_map(|st| st["output"].as_str()))
+            .unwrap_or("");
+        assert!(
+            first_args.contains("workitem search"),
+            "first tool args should be search, got {first_args}"
+        );
+        assert!(
+            first_out.contains("workitem search") || first_out.contains("[]"),
+            "first tool output should match search, got {first_out}"
+        );
+        let second_args = tools[1]["group"]["args"].as_str().unwrap_or("");
+        let second_out = tools[1]["group"]["steps"]
+            .as_array()
+            .and_then(|s| s.iter().rev().find_map(|st| st["output"].as_str()))
+            .unwrap_or("");
+        assert!(
+            second_args.contains("auth status"),
+            "second tool args should be auth, got {second_args}"
+        );
+        assert!(
+            second_out.contains("auth status") || second_out.contains("ok"),
+            "second tool output should match auth, got {second_out}"
+        );
     }
 }

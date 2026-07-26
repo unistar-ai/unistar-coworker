@@ -29,6 +29,20 @@ When estimated tokens exceed the budget:
 
 Recent tool results (verification `bash_run`, `edit_file` outcomes) are prioritized in the protected tail during coding sessions.
 
+## Large tool outputs
+
+Outputs larger than ~8k characters are spilled through the **store backend**:
+
+| `storage.backend` | Where full output lives |
+|-------------------|-------------------------|
+| `sqlite` | `chat_tool_outputs` table (logical path `chat/tool-outputs/{session}/{call}.txt`) |
+| `json` | `{storage}/chat/tool-outputs/{session}/{call}.txt` files |
+
+The LLM tool result keeps a head/tail preview plus that path — use `read_file` /
+`grep` to inspect the rest (the harness resolves spill paths via the store).
+Context compaction preserves the path stub instead of summarizing spilled
+results into a short bash tail.
+
 ---
 
 ## `chat.compaction`

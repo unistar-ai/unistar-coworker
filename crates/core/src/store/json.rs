@@ -27,6 +27,7 @@ impl JsonStore {
         fs::create_dir_all(root.join("backport_queue"))?;
         fs::create_dir_all(root.join("chat/sessions"))?;
         fs::create_dir_all(root.join("chat/messages"))?;
+        fs::create_dir_all(root.join("chat/tool-outputs"))?;
 
         Ok(Self { root })
     }
@@ -383,6 +384,38 @@ impl Store for JsonStore {
         sessions.sort_by_key(|s| std::cmp::Reverse(s.created_at));
         sessions.truncate(limit);
         Ok(sessions)
+    }
+
+    async fn put_tool_output(
+        &self,
+        session_id: &Uuid,
+        tool_call_id: &str,
+        body: &str,
+    ) -> Result<String> {
+        use crate::agent::tool_output_spill::{sanitize_call_id, spill_store_rel_path, TOOL_OUTPUTS_DIR};
+        let rel = spill_store_rel_path(session_id, tool_call_id);
+        let abs = self.root.join(&rel);
+        if let Some(parent) = abs.parent() {
+            fs::create_dir_all(parent)?;
+        } else {
+            fs::create_dir_all(self.root.join(TOOL_OUTPUTS_DIR))?;
+        }
+        let _ = sanitize_call_id(tool_call_id);
+        fs::write(&abs, body)?;
+        Ok(rel)
+    }
+
+    async fn get_tool_output(
+        &self,
+        session_id: &Uuid,
+        tool_call_id: &str,
+    ) -> Result<Option<String>> {
+        use crate::agent::tool_output_spill::spill_store_rel_path;
+        let abs = self.root.join(spill_store_rel_path(session_id, tool_call_id));
+        if !abs.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(fs::read_to_string(abs)?))
     }
 }
 

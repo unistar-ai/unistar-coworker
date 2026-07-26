@@ -252,7 +252,7 @@ fn default_mcp_timeout_secs() -> u64 {
 }
 
 fn default_mcp_max_output_chars() -> usize {
-    24_000
+    512_000
 }
 
 impl Default for McpDefaults {
@@ -652,7 +652,7 @@ fn default_bash_timeout_secs() -> u64 {
 }
 
 fn default_bash_max_output_chars() -> usize {
-    16_000
+    512_000
 }
 
 /// `python_run` — execute Python in the workspace (`timeout_secs`, `max_output_chars`, `command`).
@@ -682,7 +682,7 @@ fn default_python_timeout_secs() -> u64 {
 }
 
 fn default_python_max_output_chars() -> usize {
-    16_000
+    512_000
 }
 
 fn default_python_command() -> String {

@@ -25,7 +25,7 @@ describe("parseApprovalDescription / approvalReasonLines", () => {
 
   it("shows policy Reason for harness issue_add_label (not Chat: title)", () => {
     const d =
-      "Chat: add label `approval-ui-test` to issue #1 (unistar-ai/unistar-coworker)";
+      "Chat: add label `approval-ui-test` to issue #1 (acme/widget)";
     const parsed = parseApprovalDescription(d, "issue_add_label");
     expect(parsed.source).toBe("human");
     const lines = approvalReasonLines(parsed);
@@ -88,5 +88,19 @@ describe("parseApprovalDescription / approvalReasonLines", () => {
       riskType: "HIGH_RISK_COMMAND",
     });
     expect(items.filter((i) => i.kind === "suggestion").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("extracts safety review raw for debug when marker is present", () => {
+    const d = [
+      "Chat: bash_run — LLM safety review REJECT (REVIEW_UNPARSEABLE: Safety review output was incomplete)",
+      "",
+      "--- safety_review_raw ---",
+      '{"verdict":"APPROVE","reason_code":"SUCCESS"',
+    ].join("\n");
+    const parsed = parseApprovalDescription(d);
+    expect(parsed.source).toBe("llm-review");
+    expect(parsed.verdict).toBe("REJECT");
+    expect(parsed.reviewRaw).toContain('"verdict":"APPROVE"');
+    expect(approvalReasonLines(parsed).join(" ")).not.toContain("safety_review_raw");
   });
 });

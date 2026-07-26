@@ -17,6 +17,13 @@ Tool definitions for chat live in **[`crates/core/src/agent/tool_catalog.rs`](..
 
 Load the skill with `skill_load` before running the CLI; harness nudges enforce this for `gh` / `acli`.
 
+## Large tool outputs
+
+Bodies over ~8k characters are spilled via the store: **SQLite** →
+`chat_tool_outputs` table; **JSON** → `{storage}/chat/tool-outputs/…` files.
+The LLM sees a head/tail preview plus the logical path and should use
+`read_file` / `grep` for the rest. See [context-budget.md](./context-budget.md).
+
 ## Skills
 
 Author skills under `skills/<name>/SKILL.md`. Frontmatter fields: `name`, `description`, optional `always`, `intent_*`, `tools` (warm native/MCP schemas). See existing skills (`general-agent-tone`, `code-edit`, `gh-cli`, `atlassian-cli`) for patterns.

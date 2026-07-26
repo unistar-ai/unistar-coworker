@@ -5,8 +5,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::agent::bash_tool::{
-    bash_review_response_schema, parse_bash_review_response_for_tool, review_gate_unparseable_as_reject,
-    BashCommandReview, REVIEW_JSON_RETRY_SUFFIX,
+    bash_review_response_schema, BashCommandReview,
 };
 use crate::agent::context::truncate_chars;
 use crate::agent::file_tools::{self, EDIT_FILE, WRITE_FILE};
@@ -119,32 +118,14 @@ async fn review_file_edit(
     payload: &str,
 ) -> Result<BashCommandReview> {
     let schema = bash_review_response_schema();
-    let raw = llm
-        .review_file_edit_json(
-            FILE_EDIT_REVIEW_PROMPT,
-            payload,
-            &schema,
-            FILE_EDIT_REVIEW_MAX_TOKENS,
-        )
-        .await?;
-    if let Ok(review) = parse_bash_review_response_for_tool(&raw, tool_name) {
-        return Ok(review);
-    }
-    tracing::warn!("{tool_name} review JSON parse failed, retrying with JSON-only nudge");
-    let retry_prompt = format!("{FILE_EDIT_REVIEW_PROMPT}{REVIEW_JSON_RETRY_SUFFIX}");
-    let raw = llm
-        .review_file_edit_json(&retry_prompt, payload, &schema, FILE_EDIT_REVIEW_MAX_TOKENS)
-        .await?;
-    match parse_bash_review_response_for_tool(&raw, tool_name) {
-        Ok(review) => Ok(review),
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "{tool_name} review JSON still unparseable after retry; escalating as REJECT for human approval"
-            );
-            Ok(review_gate_unparseable_as_reject(&raw))
+    crate::agent::bash_tool::run_gated_llm_review(tool_name, FILE_EDIT_REVIEW_PROMPT, |prompt| {
+        let schema = schema.clone();
+        async move {
+            llm.review_file_edit_json(&prompt, payload, &schema, FILE_EDIT_REVIEW_MAX_TOKENS)
+                .await
         }
-    }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -190,6 +171,7 @@ mod tests {
                 description: "ambiguous edit".into(),
             }],
             suggestions: vec!["read_file first".into()],
+            raw_output: None,
         };
         let env = file_edit_safety_reject_envelope(
             EDIT_FILE,

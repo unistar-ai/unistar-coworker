@@ -22,6 +22,7 @@ pub mod redact;
 pub mod review_gate;
 pub mod runtime_context;
 pub mod tool_catalog;
+pub mod tool_output_spill;
 #[cfg(feature = "web-browser")]
 pub mod web_fetch_chromium;
 pub mod web_fetch_tool;

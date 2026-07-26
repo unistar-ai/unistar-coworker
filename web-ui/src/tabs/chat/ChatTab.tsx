@@ -9,6 +9,7 @@ import FollowUpQueueView from "./FollowUpQueueView";
 import UserMinimap from "./UserMinimap";
 import { useChatUiStore } from "../../store/chatUiStore";
 import { canDrainFollowUp } from "./followUpQueue";
+import { nextComposerCompact } from "./composerCompact";
 import {
   PanelRightOpen,
   Search,
@@ -126,12 +127,19 @@ export default function ChatTab() {
   }, [chatBusy]);
 
   // Composer compact: collapse chrome after scrolling away from bottom.
+  // Hysteresis is required — toggling compact resizes the flex sibling
+  // composer and shifts messages.clientHeight, which would otherwise
+  // oscillate forever around a single distance threshold while dragging.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onScroll = () => {
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      setComposerCompact(distance > 120);
+      const next = nextComposerCompact(
+        useChatUiStore.getState().composerCompact,
+        distance,
+      );
+      setComposerCompact(next);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);

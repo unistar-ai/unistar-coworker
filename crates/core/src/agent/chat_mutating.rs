@@ -22,7 +22,7 @@ use crate::mcp::McpPool;
 use crate::store::{Approval, ApprovalKind, ApprovalStatus, Store};
 
 use crate::agent::chat_loop::{
-    append_tool_result_message, emit_context_snapshot, emit_progress,
+    append_tool_result_message, emit_approval_tool_done, emit_context_snapshot, emit_progress,
     persist_native_assistant_tool_call_step, record_session_file_edit, sanitize_repo_string,
     store_update_session_runtime, ChatProgress, PreparedToolCall, ToolCallSummary,
 };
@@ -82,6 +82,7 @@ pub(crate) async fn handle_mutating_tool_call(
                 detail: detail.clone(),
             },
         );
+        emit_approval_tool_done(ctx.progress, tool_name, tool_args, true, &detail);
         ctx.tool_calls.push(ToolCallSummary {
             tool_name: format!("approval:{}", queued.tool_name),
             output: detail.clone(),
@@ -115,7 +116,7 @@ pub(crate) async fn handle_mutating_tool_call(
             approval_id: queued.id,
             session_id: *ctx.session_id,
             tool_name: queued.tool_name.clone(),
-            tool_args_json: tool_args.to_string(),
+            tool_args_json: queued.tool_args_json.clone(),
             description: queued.description.clone(),
             tool_call_id: call.id.clone(),
         },
@@ -162,10 +163,26 @@ pub(crate) async fn queue_review_fallback_approval(
     args: &Value,
     review: &crate::agent::bash_tool::BashCommandReview,
 ) -> Result<QueuedApproval> {
+    use crate::agent::bash_tool::{REVIEW_RAW_OUTPUT_CHARS, SAFETY_REVIEW_RAW_MARKER};
+    use crate::agent::context::truncate_chars;
     use crate::agent::review_gate::approval_kind_for_review_gated_tool;
 
     let workspace_key = workspace.to_string_lossy().to_string();
-    let args_json = serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string());
+    let mut args_for_store = args.clone();
+    if let Some(raw) = review
+        .raw_output
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(obj) = args_for_store.as_object_mut() {
+            obj.insert(
+                "_review_raw".into(),
+                json!(truncate_chars(raw, REVIEW_RAW_OUTPUT_CHARS)),
+            );
+        }
+    }
+    let args_json = serde_json::to_string(&args_for_store).unwrap_or_else(|_| "{}".to_string());
     let kind = approval_kind_for_review_gated_tool(tool_name).ok_or_else(|| {
         CoworkerError::Workflow(format!(
             "no approval kind for review-gated tool: {tool_name}"
@@ -186,21 +203,23 @@ pub(crate) async fn queue_review_fallback_approval(
         created_at: Utc::now(),
         decided_at: None,
         decision_reason: None,
-        comment_body: Some(args_json),
+        comment_body: Some(args_json.clone()),
         issue_number: None,
         label: None,
     };
     store.push_approval(&approval).await?;
-    append_audit(
-        store,
-        "info",
-        "chat",
-        &format!(
-            "queued LLM-review fallback approval {} ({:?})",
-            approval.id, approval.kind
-        ),
-    )
-    .await;
+    let mut audit = format!(
+        "queued LLM-review fallback approval {} ({:?})",
+        approval.id, approval.kind
+    );
+    if let Some(raw) = review.raw_output.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        audit.push_str("\n");
+        audit.push_str(SAFETY_REVIEW_RAW_MARKER);
+        audit.push('\n');
+        audit.push_str(&truncate_chars(raw, 4_000));
+    }
+    append_audit(store, "info", "chat", &audit).await;
     Ok(QueuedApproval {
         id: approval.id,
         tool_name: tool_name.to_string(),
@@ -209,6 +228,7 @@ pub(crate) async fn queue_review_fallback_approval(
             "LLM safety review rejected `{tool_name}` — approval {} queued (confirm in Approvals UI).",
             approval.id
         ),
+        tool_args_json: args_json,
     })
 }
 
@@ -247,7 +267,7 @@ pub(crate) async fn queue_mutating_approval(
             created_at: Utc::now(),
             decided_at: None,
             decision_reason: None,
-            comment_body: Some(payload),
+            comment_body: Some(payload.clone()),
             issue_number: None,
             label: None,
         };
@@ -267,6 +287,7 @@ pub(crate) async fn queue_mutating_approval(
                 "Approval {} queued for `{tool_name}` — confirm in the approval popup.",
                 approval.id
             ),
+            tool_args_json: payload,
         });
     }
 
@@ -430,6 +451,10 @@ pub(crate) async fn queue_mutating_approval(
             "Approval {} queued for `{tool_name}` — confirm in the approval popup.",
             approval.id
         ),
+        tool_args_json: approval
+            .comment_body
+            .clone()
+            .unwrap_or_else(|| "{}".into()),
     })
 }
 
@@ -476,4 +501,6 @@ pub struct QueuedApproval {
     pub tool_name: String,
     pub description: String,
     pub summary: String,
+    /// JSON args stored on the approval (may include `_review_raw` for debug).
+    pub tool_args_json: String,
 }

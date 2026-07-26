@@ -141,6 +141,13 @@ fn migrate(conn: &Connection) -> Result<()> {
             payload_json TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, ts);
+        CREATE TABLE IF NOT EXISTS chat_tool_outputs (
+            session_id TEXT NOT NULL,
+            tool_call_id TEXT NOT NULL,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (session_id, tool_call_id)
+        );
         ",
     )?;
     Ok(())
@@ -482,6 +489,53 @@ impl Store for SqliteStore {
                 out.push(serde_json::from_str(&row?)?);
             }
             Ok(out)
+        })
+    }
+
+    async fn put_tool_output(
+        &self,
+        session_id: &Uuid,
+        tool_call_id: &str,
+        body: &str,
+    ) -> Result<String> {
+        use crate::agent::tool_output_spill::{sanitize_call_id, spill_store_rel_path};
+        let sid = *session_id;
+        let call_id = sanitize_call_id(tool_call_id);
+        let body = body.to_string();
+        let rel = spill_store_rel_path(session_id, &call_id);
+        let created = Utc::now().to_rfc3339();
+        self.with_conn(move |conn| {
+            conn.execute(
+                "INSERT INTO chat_tool_outputs (session_id, tool_call_id, body, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id, tool_call_id) DO UPDATE SET
+                   body = excluded.body,
+                   created_at = excluded.created_at",
+                params![sid.to_string(), call_id, body, created],
+            )?;
+            Ok(())
+        })?;
+        Ok(rel)
+    }
+
+    async fn get_tool_output(
+        &self,
+        session_id: &Uuid,
+        tool_call_id: &str,
+    ) -> Result<Option<String>> {
+        use crate::agent::tool_output_spill::sanitize_call_id;
+        let sid = *session_id;
+        let call_id = sanitize_call_id(tool_call_id);
+        self.with_conn(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT body FROM chat_tool_outputs WHERE session_id = ?1 AND tool_call_id = ?2",
+            )?;
+            let mut rows = stmt.query(params![sid.to_string(), call_id])?;
+            if let Some(row) = rows.next()? {
+                Ok(Some(row.get::<_, String>(0)?))
+            } else {
+                Ok(None)
+            }
         })
     }
 }

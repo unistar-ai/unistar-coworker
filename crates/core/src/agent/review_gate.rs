@@ -61,7 +61,19 @@ pub fn format_review_rejection_description(tool_name: &str, review: &BashCommand
         // historically split on, turning one issue into garbage "suggestions".
         issue_parts.join(" · ")
     };
-    format!("Chat: {tool_name} — LLM safety review REJECT ({issues})")
+    let mut out = format!("Chat: {tool_name} — LLM safety review REJECT ({issues})");
+    if let Some(raw) = review
+        .raw_output
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str("\n\n");
+        out.push_str(crate::agent::bash_tool::SAFETY_REVIEW_RAW_MARKER);
+        out.push('\n');
+        out.push_str(raw);
+    }
+    out
 }
 
 fn format_issue_line(issue: &BashCriticalIssue) -> Option<String> {
@@ -141,6 +153,7 @@ mod tests {
                 description: "Destructive delete".into(),
             }],
             suggestions: vec![],
+            raw_output: None,
         };
         let d = format_review_rejection_description("bash_run", &review);
         assert!(d.contains("Destructive delete"));
@@ -155,9 +168,29 @@ mod tests {
             reason_code: "gh api repos/foo -q '.name'".into(),
             critical_issues: vec![],
             suggestions: vec![],
+            raw_output: None,
         };
         let d = format_review_rejection_description("bash_run", &review);
         assert!(!d.contains("reason=gh"));
         assert!(d.contains("see the command"));
+    }
+
+    #[test]
+    fn rejection_description_appends_raw_review_output() {
+        let review = BashCommandReview {
+            verdict: "REJECT".into(),
+            reason_code: "RISK_FOUND".into(),
+            critical_issues: vec![BashCriticalIssue {
+                line_number: 1,
+                code_snippet: String::new(),
+                risk_type: "REVIEW_UNPARSEABLE".into(),
+                description: "Safety review output was incomplete".into(),
+            }],
+            suggestions: vec![],
+            raw_output: Some("{\"verdict\": \"APPROVE\", broken".into()),
+        };
+        let d = format_review_rejection_description("bash_run", &review);
+        assert!(d.contains(crate::agent::bash_tool::SAFETY_REVIEW_RAW_MARKER));
+        assert!(d.contains("{\"verdict\": \"APPROVE\", broken"));
     }
 }

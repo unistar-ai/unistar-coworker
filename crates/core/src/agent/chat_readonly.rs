@@ -72,6 +72,7 @@ pub(crate) struct ReadonlyToolContext<'a> {
     pub(crate) bash: &'a BashToolConfig,
     pub(crate) python: &'a PythonToolConfig,
     pub(crate) workspace: &'a std::path::Path,
+    pub(crate) session_id: &'a uuid::Uuid,
     pub(crate) llm: Arc<LlmClient>,
     pub(crate) config: Arc<Config>,
     pub(crate) progress: Option<broadcast::Sender<crate::app::AppEvent>>,
@@ -95,10 +96,12 @@ pub(crate) async fn execute_readonly_tools_parallel(
         let bash = ctx.bash.clone();
         let python = ctx.python.clone();
         let workspace = ctx.workspace.to_path_buf();
+        let session_id = *ctx.session_id;
         let llm = Arc::clone(&ctx.llm);
         let config = Arc::clone(&ctx.config);
         let progress_ctx = ctx.progress.clone();
         let discovery = Arc::clone(&harness.discovery);
+        let store = Arc::clone(&harness.store);
         let progress_tx = harness.progress.clone();
         let cancel_flag = harness.cancel.clone();
         async move {
@@ -118,6 +121,7 @@ pub(crate) async fn execute_readonly_tools_parallel(
                         name: call.name.clone(),
                         args_short,
                         tool_args_json: serde_json::to_string(&call.args).unwrap_or_default(),
+                        tool_call_id: call.id.clone(),
                     },
                 );
             }
@@ -132,6 +136,7 @@ pub(crate) async fn execute_readonly_tools_parallel(
                         bash: &bash,
                         python: &python,
                         workspace: &workspace,
+                        session_id: &session_id,
                         llm,
                         config,
                         progress: progress_ctx,
@@ -146,7 +151,7 @@ pub(crate) async fn execute_readonly_tools_parallel(
                 Ok(r) => r,
                 Err(e) => return Err(e),
             };
-            let (output, ok, llm_review_rejected, awaiting_user) = match result {
+            let (mut output, ok, llm_review_rejected, awaiting_user) = match result {
                 Ok(ReadonlyToolExecuteResult::Output(o))
                     if tool_output_indicates_failure(&call.name, &o) =>
                 {
@@ -172,6 +177,15 @@ pub(crate) async fn execute_readonly_tools_parallel(
                     awaiting_user,
                 });
             }
+            let spilled = crate::agent::tool_output_spill::maybe_spill_tool_output(
+                store.as_ref(),
+                &workspace,
+                &session_id,
+                &call.id,
+                &output,
+            )
+            .await;
+            output = spilled.body_for_llm;
             let ctx = format_tool_context_message(&call.name, &call.args, ok, &output);
             if flow_tool {
                 emit_activity_flow(
@@ -188,7 +202,8 @@ pub(crate) async fn execute_readonly_tools_parallel(
                         args_short: format_tool_args_short(&call.args),
                         ok,
                         elapsed_ms,
-                        output_preview: crate::agent::context::truncate_chars(&ctx, 6_000),
+                        output_preview: crate::agent::context::truncate_chars(&ctx, 16_000),
+                        tool_call_id: call.id.clone(),
                     },
                 );
             }
@@ -217,7 +232,20 @@ pub(crate) async fn record_tool_outcome(
     } = outcome.call;
     let output = outcome.output;
     let ok = outcome.ok;
-    let ctx = format_tool_context_message(&name, &args, ok, &output);
+    let body_for_llm = if crate::agent::tool_output_spill::is_spilled_tool_transcript(&output) {
+        output.clone()
+    } else {
+        crate::agent::tool_output_spill::maybe_spill_tool_output(
+            round.store,
+            round.workspace,
+            round.session_id,
+            &id,
+            &output,
+        )
+        .await
+        .body_for_llm
+    };
+    let ctx = format_tool_context_message(&name, &args, ok, &body_for_llm);
     round.tool_calls.push(ToolCallSummary {
         tool_name: name.clone(),
         output: ctx.clone(),
@@ -456,6 +484,36 @@ async fn execute_readonly_tool(
         ));
     }
     if file_tools::is_file_tool(tool_name) {
+        if let Some(path) = tool_args.get("path").and_then(|v| v.as_str()) {
+            if let Some(body) =
+                crate::agent::tool_output_spill::load_spill_body(store.as_ref(), path).await?
+            {
+                if tool_name == file_tools::READ_FILE {
+                    let (start, max) = file_tools::read_file_range_args(&tool_args);
+                    return Ok(ReadonlyToolExecuteResult::Output(
+                        file_tools::format_read_file_slice(path, &body, "lf", start, max)?,
+                    ));
+                }
+                if tool_name == file_tools::GREP {
+                    let pattern = tool_args
+                        .get("pattern")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            agent_validation_error(
+                                "grep",
+                                "FILE_MISSING_ARG",
+                                "grep needs pattern",
+                                "Pass a regex pattern",
+                            )
+                        })?;
+                    return Ok(ReadonlyToolExecuteResult::Output(file_tools::grep_in_memory(
+                        path, &body, pattern,
+                    )?));
+                }
+            }
+        }
         return Ok(ReadonlyToolExecuteResult::Output(
             file_tools::execute_file_tool(ctx.workspace, tool_name, &tool_args)?,
         ));

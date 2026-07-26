@@ -9,11 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time;
 
-use crate::agent::bash_tool::{
-    bash_review_response_schema, parse_bash_review_response_for_tool, BashCommandReview,
-    REVIEW_JSON_RETRY_SUFFIX,
-};
-use crate::agent::context::truncate_chars;
+use crate::agent::bash_tool::{bash_review_response_schema, BashCommandReview};
 use crate::agent::harness_errors::{
     python_preflight_envelope, python_validation_envelope, ErrorEnvelope,
 };
@@ -134,6 +130,7 @@ async fn run_python_code(
         reason_code: review_reason.into(),
         critical_issues: vec![],
         suggestions: vec![],
+            raw_output: None,
     };
 
     Ok(format_output(
@@ -147,32 +144,14 @@ async fn run_python_code(
 
 async fn review_code(llm: &LlmClient, code: &str) -> Result<BashCommandReview> {
     let schema = bash_review_response_schema();
-    let raw = llm
-        .review_python_code_json(
-            PYTHON_REVIEW_PROMPT,
-            code,
-            &schema,
-            PYTHON_REVIEW_MAX_TOKENS,
-        )
-        .await?;
-    if let Ok(review) = parse_bash_review_response_for_tool(&raw, PYTHON_RUN_TOOL) {
-        return Ok(review);
-    }
-    tracing::warn!("python_run review JSON parse failed, retrying with JSON-only nudge");
-    let retry_prompt = format!("{PYTHON_REVIEW_PROMPT}{REVIEW_JSON_RETRY_SUFFIX}");
-    let raw = llm
-        .review_python_code_json(&retry_prompt, code, &schema, PYTHON_REVIEW_MAX_TOKENS)
-        .await?;
-    match parse_bash_review_response_for_tool(&raw, PYTHON_RUN_TOOL) {
-        Ok(review) => Ok(review),
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "python_run review JSON still unparseable after retry; escalating as REJECT for human approval"
-            );
-            Ok(crate::agent::bash_tool::review_gate_unparseable_as_reject(&raw))
+    crate::agent::bash_tool::run_gated_llm_review(PYTHON_RUN_TOOL, PYTHON_REVIEW_PROMPT, |prompt| {
+        let schema = schema.clone();
+        async move {
+            llm.review_python_code_json(&prompt, code, &schema, PYTHON_REVIEW_MAX_TOKENS)
+                .await
         }
-    }
+    })
+    .await
 }
 
 fn validate_code(code: &str) -> Result<()> {
@@ -345,11 +324,17 @@ fn format_output(
     let stderr = crate::terminal::sanitize_terminal_output(&output.stderr);
     if !stdout.trim().is_empty() {
         body.push_str("\nstdout:\n");
-        body.push_str(&truncate_chars(stdout.trim_end(), max_chars));
+        body.push_str(&crate::agent::context::truncate_chars_head_tail(
+            stdout.trim_end(),
+            max_chars,
+        ));
     }
     if !stderr.trim().is_empty() {
         body.push_str("\n\nstderr:\n");
-        body.push_str(&truncate_chars(stderr.trim_end(), max_chars));
+        body.push_str(&crate::agent::context::truncate_chars_head_tail(
+            stderr.trim_end(),
+            max_chars,
+        ));
     }
     if stdout.trim().is_empty() && stderr.trim().is_empty() {
         body.push_str("\n(no output)");
@@ -360,7 +345,7 @@ fn format_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::bash_tool::BashCriticalIssue;
+    use crate::agent::bash_tool::{parse_bash_review_response_for_tool, BashCriticalIssue};
     use crate::agent::harness_errors::python_safety_reject_envelope;
 
     #[test]
@@ -400,6 +385,7 @@ mod tests {
                 description: "shell via os.system".into(),
             }],
             suggestions: vec!["print('use pathlib only')".into()],
+            raw_output: None,
         };
         let msg = python_safety_reject_envelope("import os\nos.system('x')", &review)
             .format_harness_nudge();

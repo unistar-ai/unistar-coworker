@@ -55,7 +55,7 @@ pub struct BashCriticalIssue {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct BashCommandReview {
     pub verdict: String,
     #[serde(default)]
@@ -64,11 +64,28 @@ pub struct BashCommandReview {
     pub critical_issues: Vec<BashCriticalIssue>,
     #[serde(default)]
     pub suggestions: Vec<String>,
+    /// Raw LLM review response when JSON was incomplete/unparseable (not from model schema).
+    #[serde(default, skip)]
+    pub raw_output: Option<String>,
 }
+
+/// Cap for persisted/debug review raw bodies (approval description + `_review_raw` arg).
+pub const REVIEW_RAW_OUTPUT_CHARS: usize = 12_000;
+
+/// Marker separating the human-readable rejection summary from the raw review body.
+pub const SAFETY_REVIEW_RAW_MARKER: &str = "--- safety_review_raw ---";
 
 impl BashCommandReview {
     pub fn is_approved(&self) -> bool {
         self.verdict.eq_ignore_ascii_case("APPROVE")
+    }
+
+    pub fn with_raw_output(mut self, raw: impl Into<String>) -> Self {
+        let raw = truncate_chars(raw.into().trim(), REVIEW_RAW_OUTPUT_CHARS);
+        if !raw.is_empty() {
+            self.raw_output = Some(raw);
+        }
+        self
     }
 }
 
@@ -193,6 +210,7 @@ async fn run_bash_command(
         reason_code: review_reason.into(),
         critical_issues: vec![],
         suggestions: vec![],
+            raw_output: None,
     };
     Ok(format_output(
         command,
@@ -206,29 +224,65 @@ async fn run_bash_command(
 
 async fn review_command(llm: &LlmClient, command: &str) -> Result<BashCommandReview> {
     let schema = bash_review_response_schema();
-    let raw = llm
-        .review_bash_command_json(BASH_REVIEW_PROMPT, command, &schema, BASH_REVIEW_MAX_TOKENS)
-        .await?;
-    if let Ok(review) = parse_bash_review_response_for_tool(&raw, BASH_RUN_TOOL) {
-        return Ok(review);
-    }
-    tracing::warn!("bash_run review JSON parse failed, retrying with JSON-only nudge");
-    let retry_prompt = format!("{BASH_REVIEW_PROMPT}{REVIEW_JSON_RETRY_SUFFIX}");
-    let raw = llm
-        .review_bash_command_json(&retry_prompt, command, &schema, BASH_REVIEW_MAX_TOKENS)
-        .await?;
-    match parse_bash_review_response_for_tool(&raw, BASH_RUN_TOOL) {
-        Ok(review) => Ok(review),
-        Err(e) => {
-            // Fail closed: unparseable gate output must not run the command, and must
-            // escalate to human approval (not a hard BASH_REVIEW_GATE tool failure).
-            // Review models often break JSON by embedding the command (quotes/`{`) in
-            // code_snippet while still emitting verdict=REJECT.
+    run_gated_llm_review(BASH_RUN_TOOL, BASH_REVIEW_PROMPT, |prompt| {
+        let schema = schema.clone();
+        async move {
+            llm.review_bash_command_json(&prompt, command, &schema, BASH_REVIEW_MAX_TOKENS)
+                .await
+        }
+    })
+    .await
+}
+
+/// True when the review is a harness meta-reject (parse salvage / incomplete), not a
+/// real model risk verdict — these should be retried once before human approval.
+pub(crate) fn review_is_unparseable_meta(review: &BashCommandReview) -> bool {
+    review.critical_issues.iter().any(|i| {
+        let rt = i.risk_type.trim();
+        rt.eq_ignore_ascii_case("REVIEW_UNPARSEABLE")
+            || rt.eq_ignore_ascii_case("REVIEW_INCOMPLETE")
+    })
+}
+
+/// Run the safety-review LLM once; on unparseable / incomplete output, retry **once**
+/// with a JSON-only nudge; only then escalate to human approval.
+pub(crate) async fn run_gated_llm_review<F, Fut>(
+    tool_name: &str,
+    prompt: &str,
+    mut fetch: F,
+) -> Result<BashCommandReview>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
+    let mut last_raw = fetch(prompt.to_string()).await?;
+    match parse_bash_review_response_for_tool(&last_raw, tool_name) {
+        Ok(review) if !review_is_unparseable_meta(&review) => return Ok(review),
+        Ok(_) => {
             tracing::warn!(
-                error = %e,
-                "bash_run review JSON still unparseable after retry; escalating as REJECT for human approval"
+                tool = tool_name,
+                "safety review incomplete/unparseable; retrying once"
             );
-            Ok(review_gate_unparseable_as_reject(&raw))
+        }
+        Err(e) => {
+            tracing::warn!(
+                tool = tool_name,
+                error = %e,
+                "safety review JSON parse failed; retrying once"
+            );
+        }
+    }
+
+    let retry_prompt = format!("{prompt}{REVIEW_JSON_RETRY_SUFFIX}");
+    last_raw = fetch(retry_prompt).await?;
+    match parse_bash_review_response_for_tool(&last_raw, tool_name) {
+        Ok(review) if !review_is_unparseable_meta(&review) => Ok(review),
+        Ok(_) | Err(_) => {
+            tracing::warn!(
+                tool = tool_name,
+                "safety review still incomplete after retry; escalating for human approval"
+            );
+            Ok(review_gate_unparseable_as_reject(&last_raw))
         }
     }
 }
@@ -260,7 +314,7 @@ pub fn parse_bash_review_response_for_tool(
 pub fn review_gate_unparseable_as_reject(raw: &str) -> BashCommandReview {
     if let Some(review) = salvage_partial_review_json(raw) {
         if !review.is_approved() {
-            return review;
+            return review.with_raw_output(raw);
         }
     }
     // Even without a clear verdict, prefer salvaged issue/suggestion text over a
@@ -290,16 +344,18 @@ pub fn review_gate_unparseable_as_reject(raw: &str) -> BashCommandReview {
             "If unsafe, deny and ask for a simpler command.".into(),
         ];
     }
-    tracing::debug!(
-        fragment = %truncate_chars(raw.trim(), 220),
-        "review gate unparseable; escalating as REJECT without exposing raw fragment"
+    tracing::warn!(
+        fragment = %truncate_chars(raw.trim(), 500),
+        "review gate unparseable; escalating as REJECT (raw retained for approval UI)"
     );
     BashCommandReview {
         verdict: "REJECT".into(),
         reason_code: "RISK_FOUND".into(),
         critical_issues: issues,
         suggestions,
+        raw_output: None,
     }
+    .with_raw_output(raw)
 }
 
 /// Best-effort recovery when the model embeds unescaped quotes/`{` inside code_snippet.
@@ -350,6 +406,7 @@ fn salvage_partial_review_json(content: &str) -> Option<BashCommandReview> {
         reason_code: reason_code.into(),
         critical_issues: issues,
         suggestions,
+        raw_output: None,
     })
 }
 
@@ -865,11 +922,17 @@ fn format_output(
     let stderr = crate::terminal::sanitize_terminal_output(&output.stderr);
     if !stdout.trim().is_empty() {
         body.push_str("\nstdout:\n");
-        body.push_str(&truncate_chars(stdout.trim_end(), max_chars));
+        body.push_str(&crate::agent::context::truncate_chars_head_tail(
+            stdout.trim_end(),
+            max_chars,
+        ));
     }
     if !stderr.trim().is_empty() {
         body.push_str("\n\nstderr:\n");
-        body.push_str(&truncate_chars(stderr.trim_end(), max_chars));
+        body.push_str(&crate::agent::context::truncate_chars_head_tail(
+            stderr.trim_end(),
+            max_chars,
+        ));
     }
     if stdout.trim().is_empty() && stderr.trim().is_empty() {
         body.push_str("\n(no output)");
@@ -968,7 +1031,7 @@ Looks safe."#;
     fn salvage_truncated_reject_json_with_embedded_jq_braces() {
         // Real failure mode: model puts the command (with quotes/`{`) into code_snippet
         // and truncates the JSON — previously became hard BASH_REVIEW_GATE.
-        let raw = r#"{"verdict": "REJECT", "reason_code": "RISK_FOUND", "critical_issues": [{"line_number": 1, "code_snippet": "gh api repos/unistar-ai/unistar-coworker/commits/aad2a1a --jq '.files[] | {filename: .filename, additions: .additions, deletions: .deletions, status: .status}' 2>&1"#;
+        let raw = r#"{"verdict": "REJECT", "reason_code": "RISK_FOUND", "critical_issues": [{"line_number": 1, "code_snippet": "gh api repos/acme/widget/commits/abcdef1 --jq '.files[] | {filename: .filename, additions: .additions, deletions: .deletions, status: .status}' 2>&1"#;
         let review = parse_bash_review_response_for_tool(raw, BASH_RUN_TOOL).unwrap();
         assert!(!review.is_approved());
         assert_eq!(review.reason_code, "RISK_FOUND");
@@ -978,10 +1041,85 @@ Looks safe."#;
     fn unparseable_noise_escalates_as_reject_not_approve() {
         let review = review_gate_unparseable_as_reject("not json at all");
         assert!(!review.is_approved());
+        assert!(review_is_unparseable_meta(&review));
+        assert_eq!(review.raw_output.as_deref(), Some("not json at all"));
         assert!(!review.critical_issues.is_empty());
         let desc = &review.critical_issues[0].description;
         assert!(!desc.contains("Fragment:"));
         assert!(!desc.contains('{'));
+    }
+
+    #[test]
+    fn review_is_unparseable_meta_detects_harness_labels() {
+        let review = BashCommandReview {
+            verdict: "REJECT".into(),
+            reason_code: "RISK_FOUND".into(),
+            critical_issues: vec![BashCriticalIssue {
+                line_number: 1,
+                code_snippet: String::new(),
+                risk_type: "REVIEW_UNPARSEABLE".into(),
+                description: "Safety review output was incomplete".into(),
+            }],
+            suggestions: vec![],
+            raw_output: None,
+        };
+        assert!(review_is_unparseable_meta(&review));
+
+        let real = BashCommandReview {
+            verdict: "REJECT".into(),
+            reason_code: "RISK_FOUND".into(),
+            critical_issues: vec![BashCriticalIssue {
+                line_number: 1,
+                code_snippet: "rm -rf /".into(),
+                risk_type: "HIGH_RISK_COMMAND".into(),
+                description: "root delete".into(),
+            }],
+            suggestions: vec![],
+            raw_output: None,
+        };
+        assert!(!review_is_unparseable_meta(&real));
+    }
+
+    #[tokio::test]
+    async fn gated_review_retries_once_on_garbage_then_escalates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let review = run_gated_llm_review("bash_run", "prompt", |_prompt| {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Ok(if n == 0 {
+                    "not json".to_string()
+                } else {
+                    "still not json".to_string()
+                })
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!review.is_approved());
+        assert!(review_is_unparseable_meta(&review));
+    }
+
+    #[tokio::test]
+    async fn gated_review_retries_once_then_accepts_approve() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let review = run_gated_llm_review("bash_run", "prompt", |_prompt| {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Ok(if n == 0 {
+                    "garbage {".to_string()
+                } else {
+                    r#"{"verdict":"APPROVE","reason_code":"SUCCESS","critical_issues":[],"suggestions":[]}"#
+                        .to_string()
+                })
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(review.is_approved());
     }
 
     #[test]
@@ -1018,6 +1156,7 @@ Looks safe."#;
                 description: "危险删除".into(),
             }],
             suggestions: vec!["使用更安全的路径".into()],
+            raw_output: None,
         };
         let msg = bash_safety_reject_envelope("rm -rf /", &review).format_harness_nudge();
         assert!(msg.contains("[Harness]"));
@@ -1070,6 +1209,7 @@ Looks safe."#;
                 description: "pipe to shell".into(),
             }],
             suggestions: vec!["curl -sS -L x -o /tmp/x.sh".into()],
+            raw_output: None,
         };
         let msg = bash_safety_reject_envelope("curl -L x | bash", &review).format_harness_nudge();
         assert!(msg.contains("Try:"));

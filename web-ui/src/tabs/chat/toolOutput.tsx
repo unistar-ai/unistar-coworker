@@ -16,6 +16,14 @@ export function escapeHtml(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
+/** Path from Cursor-style spill marker in tool transcripts. */
+export function parseToolOutputSpillPath(text: string): string | null {
+  const m = text.match(
+    /full output at ((?:\.coworker\/(?:data\/)?tool-outputs\/|[\w./-]*chat\/tool-outputs\/)[^\s\]…]+)/,
+  );
+  return m?.[1] ?? null;
+}
+
 /** Highlight common bash/tool output patterns. */
 export function formatToolOutputHtml(text: string): string {
   const lines = text.split("\n");
@@ -154,11 +162,18 @@ export function ToolOutputView({
     return <div className="tool-output-empty">无输出</div>;
   }
 
+  const spillPath = parseToolOutputSpillPath(output);
+
   return (
     <div
       key={outputKey}
       className={`tool-output-wrap${expanded && collapsible ? " is-expanded" : ""}${isDiff ? " is-diff" : ""}${isJson ? " is-json" : ""}${isError ? " is-error" : ""}${inline ? " is-inline" : ""}`}
     >
+      {spillPath ? (
+        <div className="tool-output-spill-note" title={spillPath}>
+          全文已保存：<code>{spillPath}</code>（可用 read_file / grep 再读）
+        </div>
+      ) : null}
       <pre
         className="tool-output"
         dangerouslySetInnerHTML={{ __html: html }}
@@ -228,12 +243,18 @@ function ShellOutputView({
   }
 
   const exitOk = parts.exit ? /^0\b/.test(parts.exit) : !isError;
+  const spillPath = parseToolOutputSpillPath(body);
 
   return (
     <div
       className={`tool-shell-output${inline ? " is-inline" : ""}${isError ? " is-error" : ""}`}
       key={outputKey}
     >
+      {spillPath ? (
+        <div className="tool-output-spill-note" title={spillPath}>
+          全文已保存：<code>{spillPath}</code>（可用 read_file / grep 再读）
+        </div>
+      ) : null}
       {(parts.exit || parts.cwd) && (
         <div className="tool-shell-meta">
           {parts.exit && (

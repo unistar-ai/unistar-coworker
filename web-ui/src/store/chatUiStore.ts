@@ -161,7 +161,10 @@ export const useChatUiStore = create<{
   toggleShowReasoning: () => {
     get().setShowReasoning(!get().showReasoning);
   },
-  setComposerCompact: (compact) => set({ composerCompact: compact }),
+  setComposerCompact: (compact) => {
+    if (get().composerCompact === compact) return;
+    set({ composerCompact: compact });
+  },
   enqueueFollowUp: (text) =>
     set((s) => ({ followUpQueue: enqueueFollowUp(s.followUpQueue, text) })),
   removeFollowUp: (id) =>

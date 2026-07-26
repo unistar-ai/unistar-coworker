@@ -14,16 +14,33 @@ export interface ParsedApprovalDescription {
    */
   reasonLines: string[];
   toolName: string;
+  /** Raw LLM safety-review response when JSON was incomplete/unparseable. */
+  reviewRaw: string | null;
 }
 
 const LLM_REVIEW_DESC_RE =
   /^Chat:\s*([\w.-]+)\s*[—–-]\s*LLM safety review\s+(APPROVE|REJECT)\s*\(([\s\S]+)\)\s*$/i;
 
+const SAFETY_REVIEW_RAW_MARKER = "--- safety_review_raw ---";
+
+/** Split description into summary header + optional raw review dump. */
+export function splitSafetyReviewRaw(description: string): {
+  header: string;
+  reviewRaw: string | null;
+} {
+  const raw = (description || "").trim();
+  const idx = raw.indexOf(SAFETY_REVIEW_RAW_MARKER);
+  if (idx < 0) return { header: raw, reviewRaw: null };
+  const header = raw.slice(0, idx).trim();
+  const reviewRaw = raw.slice(idx + SAFETY_REVIEW_RAW_MARKER.length).trim() || null;
+  return { header, reviewRaw };
+}
+
 export function parseApprovalDescription(
   description: string,
   toolName?: string,
 ): ParsedApprovalDescription {
-  const raw = (description || "").trim();
+  const { header: raw, reviewRaw } = splitSafetyReviewRaw(description);
   let verdict: ParsedApprovalDescription["verdict"] = null;
   let source: ParsedApprovalDescription["source"] = "human";
   let issues: string[] = [];
@@ -62,6 +79,7 @@ export function parseApprovalDescription(
     issues,
     reasonLines,
     toolName: toolName || "tool",
+    reviewRaw,
   };
 }
 
@@ -498,7 +516,7 @@ export function buildApprovalPayloadBlocks(
   switch (resolvedName) {
     case "bash_run":
       add("Command", args.command);
-      add("Working directory", args.workdir);
+      add("Working directory", args.workdir ?? args.cwd);
       break;
     case "python_run":
       add("Python code", args.code);
@@ -531,11 +549,19 @@ export function buildApprovalPayloadBlocks(
       );
       break;
     default:
-      add("Arguments", JSON.stringify(args, null, 2));
+      add("Arguments", JSON.stringify(omitReviewRaw(args), null, 2));
       break;
   }
+  if (args._review_raw != null && String(args._review_raw).trim()) {
+    add("Safety review raw", args._review_raw);
+  }
   if (blocks.length === 0) {
-    add("Arguments", JSON.stringify(args, null, 2));
+    add("Arguments", JSON.stringify(omitReviewRaw(args), null, 2));
   }
   return blocks;
+}
+
+function omitReviewRaw(args: Record<string, unknown>): Record<string, unknown> {
+  const { _review_raw: _, ...rest } = args;
+  return rest;
 }
