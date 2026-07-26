@@ -212,7 +212,7 @@ pub(crate) async fn queue_review_fallback_approval(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        audit.push_str("\n");
+        audit.push('\n');
         audit.push_str(SAFETY_REVIEW_RAW_MARKER);
         audit.push('\n');
         audit.push_str(&truncate_chars(raw, 4_000));

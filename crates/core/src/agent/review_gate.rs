@@ -82,9 +82,7 @@ fn format_issue_line(issue: &BashCriticalIssue) -> Option<String> {
         return None;
     }
     let rt = issue.risk_type.trim();
-    if rt.is_empty() {
-        Some(desc.to_string())
-    } else if desc.to_ascii_lowercase().contains(&rt.to_ascii_lowercase()) {
+    if rt.is_empty() || desc.to_ascii_lowercase().contains(&rt.to_ascii_lowercase()) {
         Some(desc.to_string())
     } else {
         Some(format!("{rt}: {desc}"))
