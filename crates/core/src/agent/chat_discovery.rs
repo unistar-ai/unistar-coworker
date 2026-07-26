@@ -423,8 +423,7 @@ mod tests {
             id: Uuid::new_v4(),
             session_id: Uuid::new_v4(),
             role: ChatRole::Tool,
-            content: "tool_result(skill_load):\nargs: {\"name\":\"gh-cli\"}\n\n### gh-cli"
-                .into(),
+            content: "tool_result(skill_load):\nargs: {\"name\":\"gh-cli\"}\n\n### gh-cli".into(),
             ts: Utc::now(),
             tool_name: Some("skill_load".into()),
             tool_calls_json: Some(r#"{"name":"gh-cli"}"#.into()),

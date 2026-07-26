@@ -130,7 +130,7 @@ async fn run_python_code(
         reason_code: review_reason.into(),
         critical_issues: vec![],
         suggestions: vec![],
-            raw_output: None,
+        raw_output: None,
     };
 
     Ok(format_output(

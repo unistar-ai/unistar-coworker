@@ -202,7 +202,8 @@ mod tests {
 
     #[test]
     fn parses_tools_and_always_in_frontmatter() {
-        let raw = "---\nname: code-edit\nalways: false\ntools: [read_file, edit_file]\n---\n\nBody\n";
+        let raw =
+            "---\nname: code-edit\nalways: false\ntools: [read_file, edit_file]\n---\n\nBody\n";
         let s = parse_markdown_spec(raw).unwrap();
         assert_eq!(s.tool_refs, vec!["read_file", "edit_file"]);
         assert!(!s.always_load);

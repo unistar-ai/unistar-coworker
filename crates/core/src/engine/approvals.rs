@@ -36,17 +36,24 @@ pub async fn process_decision(
         if item.kind == ApprovalKind::Backport {
             mark_backport_status(store.as_ref(), &item, BackportStatus::Skipped).await?;
         }
-        return Ok(match decision_reason.map(str::trim).filter(|reason| !reason.is_empty()) {
-            Some(reason) => format!("denied: {reason}"),
-            None => "denied".into(),
-        });
+        return Ok(
+            match decision_reason
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty())
+            {
+                Some(reason) => format!("denied: {reason}"),
+                None => "denied".into(),
+            },
+        );
     }
 
     let exec_result = match item.kind {
         ApprovalKind::RerunFlaky
         | ApprovalKind::Backport
         | ApprovalKind::PostComment
-        | ApprovalKind::IssueAddLabel => Err(CoworkerError::Workflow(GITHUB_HARNESS_REMOVED.into())),
+        | ApprovalKind::IssueAddLabel => {
+            Err(CoworkerError::Workflow(GITHUB_HARNESS_REMOVED.into()))
+        }
         ApprovalKind::WriteFile => execute_file_mutation(&item, file_tools::WRITE_FILE).await,
         ApprovalKind::EditFile => execute_file_mutation(&item, file_tools::EDIT_FILE).await,
         ApprovalKind::BashRun => execute_bash_run_approval(&item, config).await,

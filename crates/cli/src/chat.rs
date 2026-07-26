@@ -556,7 +556,9 @@ where
                         }
                         // P1-3: render tool calls as a distinct block (stderr),
                         // separating them visually from the streamed reply.
-                        ChatProgress::ToolStart { name, args_short, .. } if !json => {
+                        ChatProgress::ToolStart {
+                            name, args_short, ..
+                        } if !json => {
                             clear_inplace!();
                             eprintln!(
                                 "{}",

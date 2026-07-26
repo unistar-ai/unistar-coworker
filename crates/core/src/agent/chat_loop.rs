@@ -366,7 +366,9 @@ impl ChatProgress {
             Self::AssistantPartial { .. } | Self::ReasoningPartial { .. } => String::new(),
             Self::ToolPending { .. } => String::new(),
             Self::ToolProgress { .. } => String::new(),
-            Self::ToolStart { name, args_short, .. } => {
+            Self::ToolStart {
+                name, args_short, ..
+            } => {
                 if args_short.is_empty() {
                     format!("  → {name}")
                 } else {
@@ -2245,9 +2247,14 @@ async fn apply_approval_resolution(
             if resolved_call_id.is_empty() {
                 return None;
             }
-            history.iter().rev().find(|m| {
-                m.role == ChatRole::Tool && m.tool_call_id.as_deref() == Some(resolved_call_id.as_str())
-            }).cloned()
+            history
+                .iter()
+                .rev()
+                .find(|m| {
+                    m.role == ChatRole::Tool
+                        && m.tool_call_id.as_deref() == Some(resolved_call_id.as_str())
+                })
+                .cloned()
         })
     {
         let mut updated = msg;
@@ -3468,11 +3475,7 @@ mod tests {
     fn tool_failure_nudge_uses_schema_when_args_incomplete() {
         let catalog = tool_catalog::ToolCatalog::new();
         let args = json!({});
-        let msg = catalog.format_tool_failure_nudge(
-            "read_file",
-            &args,
-            "failed to read file",
-        );
+        let msg = catalog.format_tool_failure_nudge("read_file", &args, "failed to read file");
         assert!(msg.contains("path"));
         assert!(msg.contains("[Harness]"));
     }
@@ -4071,19 +4074,11 @@ mod tests {
         );
         let mut messages = vec![
             LlmTurnMessage::new("user", "run force push"),
-            LlmTurnMessage::tool_result_with_id(
-                Some(call_id.into()),
-                "bash_run",
-                pending,
-            ),
+            LlmTurnMessage::tool_result_with_id(Some(call_id.into()), "bash_run", pending),
         ];
         ensure_assistant_tool_call_carrier(&mut messages, call_id, "bash_run", &args);
-        let denied = format_tool_context_message(
-            "bash_run",
-            &args,
-            false,
-            "Approval denied: denied",
-        );
+        let denied =
+            format_tool_context_message("bash_run", &args, false, "Approval denied: denied");
         if let Some(msg) = messages.iter_mut().rev().find(|m| m.role == "tool") {
             msg.content = denied;
         }

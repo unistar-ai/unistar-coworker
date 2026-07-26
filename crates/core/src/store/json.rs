@@ -392,7 +392,9 @@ impl Store for JsonStore {
         tool_call_id: &str,
         body: &str,
     ) -> Result<String> {
-        use crate::agent::tool_output_spill::{sanitize_call_id, spill_store_rel_path, TOOL_OUTPUTS_DIR};
+        use crate::agent::tool_output_spill::{
+            sanitize_call_id, spill_store_rel_path, TOOL_OUTPUTS_DIR,
+        };
         let rel = spill_store_rel_path(session_id, tool_call_id);
         let abs = self.root.join(&rel);
         if let Some(parent) = abs.parent() {
@@ -411,7 +413,9 @@ impl Store for JsonStore {
         tool_call_id: &str,
     ) -> Result<Option<String>> {
         use crate::agent::tool_output_spill::spill_store_rel_path;
-        let abs = self.root.join(spill_store_rel_path(session_id, tool_call_id));
+        let abs = self
+            .root
+            .join(spill_store_rel_path(session_id, tool_call_id));
         if !abs.is_file() {
             return Ok(None);
         }

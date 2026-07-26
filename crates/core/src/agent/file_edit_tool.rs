@@ -4,9 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::agent::bash_tool::{
-    bash_review_response_schema, BashCommandReview,
-};
+use crate::agent::bash_tool::{bash_review_response_schema, BashCommandReview};
 use crate::agent::context::truncate_chars;
 use crate::agent::file_tools::{self, EDIT_FILE, WRITE_FILE};
 use crate::agent::harness_errors::{file_edit_preflight_envelope, file_edit_validation_envelope};

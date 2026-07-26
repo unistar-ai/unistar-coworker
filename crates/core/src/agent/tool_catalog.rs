@@ -831,9 +831,7 @@ fn example_native_tool_args(
         "read_file" => r#"{"path":"src/lib.rs"}"#.to_string(),
         "grep" => r#"{"pattern":"fn main","path":"."}"#.to_string(),
         "glob" => r#"{"pattern":"**/*.rs"}"#.to_string(),
-        "edit_file" => {
-            r#"{"path":"src/lib.rs","old_string":"foo","new_string":"bar"}"#.to_string()
-        }
+        "edit_file" => r#"{"path":"src/lib.rs","old_string":"foo","new_string":"bar"}"#.to_string(),
         "write_file" => r#"{"path":"notes.txt","content":"hello"}"#.to_string(),
         "bash_run" => r#"{"command":"cargo test -p core --lib"}"#.to_string(),
         "python_run" => r#"{"code":"print(1+1)"}"#.to_string(),
@@ -895,8 +893,7 @@ mod tests {
     #[test]
     fn suggest_compound_read_file_name() {
         assert_eq!(
-            ToolCatalog::new()
-                .suggest_tool_name("read_file_and_grep_combined_for_src"),
+            ToolCatalog::new().suggest_tool_name("read_file_and_grep_combined_for_src"),
             Some("read_file".to_string())
         );
     }
@@ -950,11 +947,8 @@ mod tests {
     #[test]
     fn failure_nudge_includes_error_args_and_schema() {
         let args = serde_json::json!({ "path": "missing.rs" });
-        let msg = ToolCatalog::new().format_tool_failure_nudge(
-            "read_file",
-            &args,
-            "HTTP 404: Not Found",
-        );
+        let msg =
+            ToolCatalog::new().format_tool_failure_nudge("read_file", &args, "HTTP 404: Not Found");
         assert!(msg.contains("HTTP 404"));
         assert!(msg.contains("[Harness]"));
         assert!(msg.contains("missing.rs"));

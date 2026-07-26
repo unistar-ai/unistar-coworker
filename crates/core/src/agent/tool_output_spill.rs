@@ -248,7 +248,10 @@ pub fn spill_stub_for_compaction(content: &str) -> Option<String> {
 }
 
 /// Load spilled body from the store when `path` is a tool-output spill path.
-pub async fn load_spill_body(store: &dyn Store, path: &str) -> crate::error::Result<Option<String>> {
+pub async fn load_spill_body(
+    store: &dyn Store,
+    path: &str,
+) -> crate::error::Result<Option<String>> {
     let Some((sid, call_id)) = parse_spill_ids(path) else {
         return Ok(None);
     };
@@ -288,7 +291,10 @@ mod tests {
             .unwrap()
             .expect("file body");
         assert!(loaded.contains("HEAD-"));
-        assert!(dir.path().join(&spill_store_rel_path(&sid, "call-abc")).is_file());
+        assert!(dir
+            .path()
+            .join(&spill_store_rel_path(&sid, "call-abc"))
+            .is_file());
     }
 
     #[tokio::test]

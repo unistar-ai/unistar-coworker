@@ -1626,11 +1626,9 @@ pub fn trim_llm_messages(
                 if crate::agent::tool_output_spill::is_spilled_tool_transcript(
                     &messages[last].content,
                 ) {
-                    if let Some(stub) =
-                        crate::agent::tool_output_spill::spill_stub_for_compaction(
-                            &messages[last].content,
-                        )
-                    {
+                    if let Some(stub) = crate::agent::tool_output_spill::spill_stub_for_compaction(
+                        &messages[last].content,
+                    ) {
                         messages[last].content = stub;
                     }
                 } else {
@@ -3031,7 +3029,9 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
 
     #[tokio::test]
     async fn trim_preserves_spill_pointer_instead_of_bash_summarize() {
-        use crate::agent::tool_output_spill::{maybe_spill_tool_output, spill_path_from_transcript};
+        use crate::agent::tool_output_spill::{
+            maybe_spill_tool_output, spill_path_from_transcript,
+        };
         use crate::llm::chat::LlmToolCall;
         use crate::llm::LlmTurnMessage;
         use crate::store::json::JsonStore;

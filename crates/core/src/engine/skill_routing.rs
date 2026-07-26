@@ -536,7 +536,9 @@ mod tests {
 
     #[test]
     fn bash_command_uses_acli_detects_common_forms() {
-        assert!(bash_command_uses_acli("acli jira workitem search --jql 'project = TEAM'"));
+        assert!(bash_command_uses_acli(
+            "acli jira workitem search --jql 'project = TEAM'"
+        ));
         assert!(bash_command_uses_acli("echo hi && acli jira auth status"));
         assert!(bash_command_uses_acli("acli jira project list | head"));
         assert!(bash_command_uses_acli("acli\tjira auth status"));
@@ -558,11 +560,10 @@ mod tests {
 
         let mut loaded = HashSet::new();
         loaded.insert("atlassian-cli".into());
-        assert!(nudge_if_acli_bash_without_atlassian_cli_skill(
-            ["acli jira auth status"],
-            &loaded,
-        )
-        .is_none());
+        assert!(
+            nudge_if_acli_bash_without_atlassian_cli_skill(["acli jira auth status"], &loaded,)
+                .is_none()
+        );
 
         assert!(nudge_if_acli_bash_without_atlassian_cli_skill(["ls -la"], &empty).is_none());
     }

@@ -508,9 +508,9 @@ async fn execute_readonly_tool(
                                 "Pass a regex pattern",
                             )
                         })?;
-                    return Ok(ReadonlyToolExecuteResult::Output(file_tools::grep_in_memory(
-                        path, &body, pattern,
-                    )?));
+                    return Ok(ReadonlyToolExecuteResult::Output(
+                        file_tools::grep_in_memory(path, &body, pattern)?,
+                    ));
                 }
             }
         }

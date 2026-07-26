@@ -218,7 +218,9 @@ fn rpc_progress_json(p: &coworker_core::agent::chat_loop::ChatProgress) -> Optio
         ChatProgress::TurnThinking { turn, elapsed_secs } => {
             serde_json::json!({"stage": "thinking", "turn": turn, "elapsed_secs": elapsed_secs})
         }
-        ChatProgress::ToolStart { name, args_short, .. } => {
+        ChatProgress::ToolStart {
+            name, args_short, ..
+        } => {
             serde_json::json!({"stage": "tool_start", "name": name, "args": args_short})
         }
         ChatProgress::ToolDone {

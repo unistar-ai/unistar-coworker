@@ -1311,10 +1311,7 @@ mcp:
       skills: [slack-ops, gh-cli]
 "#;
         let cfg = Config::load_from_str(yaml).expect("parse");
-        assert_eq!(
-            cfg.mcp.servers[0].skills,
-            vec!["slack-ops", "gh-cli"]
-        );
+        assert_eq!(cfg.mcp.servers[0].skills, vec!["slack-ops", "gh-cli"]);
     }
 
     #[test]

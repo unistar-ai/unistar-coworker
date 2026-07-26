@@ -60,14 +60,8 @@ pub(crate) async fn handle_mutating_tool_call(
     let tool_args = &call.args;
     let queued =
         queue_mutating_approval(ctx.store, ctx.workspace, ctx.mcp, tool_name, tool_args).await?;
-    if let Some(detail) = maybe_auto_approve_mutations(
-        ctx.config,
-        ctx.store_arc,
-        ctx.mcp,
-        tool_name,
-        &queued,
-    )
-    .await?
+    if let Some(detail) =
+        maybe_auto_approve_mutations(ctx.config, ctx.store_arc, ctx.mcp, tool_name, &queued).await?
     {
         if file_tools::is_mutating_file_tool(tool_name) {
             record_session_file_edit(ctx.session, tool_name, tool_args, &detail);
@@ -212,7 +206,11 @@ pub(crate) async fn queue_review_fallback_approval(
         "queued LLM-review fallback approval {} ({:?})",
         approval.id, approval.kind
     );
-    if let Some(raw) = review.raw_output.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(raw) = review
+        .raw_output
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
         audit.push_str("\n");
         audit.push_str(SAFETY_REVIEW_RAW_MARKER);
@@ -451,10 +449,7 @@ pub(crate) async fn queue_mutating_approval(
             "Approval {} queued for `{tool_name}` — confirm in the approval popup.",
             approval.id
         ),
-        tool_args_json: approval
-            .comment_body
-            .clone()
-            .unwrap_or_else(|| "{}".into()),
+        tool_args_json: approval.comment_body.clone().unwrap_or_else(|| "{}".into()),
     })
 }
 

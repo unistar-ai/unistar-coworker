@@ -537,10 +537,7 @@ pub fn bash_safety_reject_envelope(command: &str, review: &BashCommandReview) ->
 /// Meta risk labels used when the gate could not parse model JSON — not real
 /// vulnerability classes, so do not attach curl/sudo follow-up tips.
 fn is_review_meta_risk_type(risk_type: &str) -> bool {
-    matches!(
-        risk_type.trim(),
-        "REVIEW_UNPARSEABLE" | "REVIEW_INCOMPLETE"
-    )
+    matches!(risk_type.trim(), "REVIEW_UNPARSEABLE" | "REVIEW_INCOMPLETE")
 }
 
 /// Drop legacy `Fragment: …` dumps from issue text (older binaries / stored nudges).
@@ -1449,11 +1446,11 @@ mod tests {
             ],
             raw_output: None,
         };
-        let env = bash_safety_reject_envelope(
-            "cd /tmp/repo && git log --oneline -20",
-            &review,
+        let env = bash_safety_reject_envelope("cd /tmp/repo && git log --oneline -20", &review);
+        assert!(
+            env.example.is_none(),
+            "advisory text must not become bash_run example"
         );
-        assert!(env.example.is_none(), "advisory text must not become bash_run example");
         assert!(!env.why.contains("Fragment:"));
         assert!(!env.why.contains("unparseable"));
         assert!(!env.try_steps.iter().any(|s| s.contains("curl")));

@@ -1550,13 +1550,7 @@ fn draw_status(frame: &mut ratatui::Frame, area: Rect, state: &AppState, th: The
     } else {
         ""
     };
-    let mut line = theme::status_line(
-        th,
-        busy,
-        &state.status,
-        state.llm_ok,
-        auto_approve_note,
-    );
+    let mut line = theme::status_line(th, busy, &state.status, state.llm_ok, auto_approve_note);
     line.spans.extend(context_status_spans(th, state));
     line.spans.extend(store_status_spans(th, state));
     if !task_note.is_empty() {

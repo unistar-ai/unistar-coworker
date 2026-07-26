@@ -130,9 +130,9 @@ async fn api_health_returns_connectivity_json() {
 
     assert_eq!(status, StatusCode::OK);
     assert!(json["ok"].is_boolean());
-    assert!(json["gh"].is_string());
     assert!(json["llm"].is_string());
     assert!(json["mcp"].is_array());
+    assert!(json.get("gh").is_none());
 }
 
 #[tokio::test]

@@ -254,10 +254,7 @@ fn parse_tool_line(
             .unwrap_or(line);
         // Approval markers are not tool completions — leave pairing to a real
         // `✓ tool_name` ToolDone line (or frontend approval-kind status).
-        if body
-            .to_ascii_lowercase()
-            .starts_with("approval ")
-        {
+        if body.to_ascii_lowercase().starts_with("approval ") {
             return ToolStepLine {
                 index,
                 kind: StepKind::Meta,
@@ -656,8 +653,7 @@ storage: { backend: json, path: ./data }
         app.push_chat_line("  ✓ bash_run(command=acli jira workitem search) (200ms)");
         app.record_chat_tool_output(
             3,
-            "tool_result(bash_run)\nargs: {\"command\":\"acli jira workitem search\"}\n\n[]"
-                .into(),
+            "tool_result(bash_run)\nargs: {\"command\":\"acli jira workitem search\"}\n\n[]".into(),
         );
         app.record_chat_tool_call_id(3, "call_search".into());
         app.push_chat_line("  ✓ bash_run(command=acli jira auth status) (100ms)");

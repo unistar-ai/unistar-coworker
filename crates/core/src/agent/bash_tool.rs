@@ -210,7 +210,7 @@ async fn run_bash_command(
         reason_code: review_reason.into(),
         critical_issues: vec![],
         suggestions: vec![],
-            raw_output: None,
+        raw_output: None,
     };
     Ok(format_output(
         command,
@@ -397,9 +397,7 @@ fn salvage_partial_review_json(content: &str) -> Option<BashCommandReview> {
     }
     let mut suggestions = salvage_string_array_field(content, "suggestions");
     if suggestions.is_empty() {
-        suggestions.push(
-            "Confirm carefully before approving — review JSON was incomplete.".into(),
-        );
+        suggestions.push("Confirm carefully before approving — review JSON was incomplete.".into());
     }
     Some(BashCommandReview {
         verdict: verdict.into(),
