@@ -105,6 +105,28 @@ pub struct LlmClient {
     concurrency: Arc<Semaphore>,
 }
 
+const HISTORY_SUMMARY_PROMPT_GENERIC: &str = "Summarize this chat session excerpt in 4-8 bullet lines for later context. \
+FIRST bullets MUST cover: (1) the user's goal and hard constraints (verbatim if short), \
+(2) open tasks / blockers / explicit \"do not\" scope limits. \
+THEN keep PR numbers, decisions, tool outcomes, and open questions. \
+This summary is archival — not a new user request. No preamble.";
+
+const HISTORY_SUMMARY_PROMPT_CODE: &str = "Summarize this coding chat excerpt in 4-8 bullet lines for later context. \
+FIRST bullets MUST cover: (1) the user's goal and hard constraints (verbatim if short), \
+(2) open tasks / blockers / what not to do. \
+THEN KEEP verbatim: file paths with line numbers (path:line), compile/test error text, \
+recently edited file list, and the last tool conclusion. \
+COMPRESS: long read_file/grep output, duplicate grep hits, old bash stdout (note exit code only). \
+This summary is archival — not a new user request. No preamble.";
+
+const HISTORY_SUMMARY_PROMPT_OPS: &str = "Summarize this GitHub ops chat excerpt in 4-8 bullet lines for later context. \
+FIRST bullets MUST cover: (1) the user's goal and hard constraints (verbatim if short), \
+(2) open tasks / blockers / triage still pending. \
+THEN KEEP verbatim: CI_KIND lines, verdict (flaky/real/policy/unknown), owner/repo#N PR refs, \
+digest counts (attention/flaky/policy), failing workflow names, and triage conclusions. \
+COMPRESS: raw log excerpts and duplicate tool dumps. \
+This summary is archival — not a new user request. No preamble.";
+
 impl LlmClient {
     pub fn new(cfg: LlmConfig, online: bool) -> Self {
         let permits = cfg.concurrency.max(1) as usize;
@@ -828,35 +850,21 @@ No preamble or markdown fences.";
     pub async fn summarize_session_history(&self, history_text: &str) -> Result<String> {
         self.summarize_session_history_with_prompt(
             history_text,
-            "Summarize this chat session excerpt in 3-6 bullet lines for \
-later context. Keep PR numbers, decisions, tool outcomes, and open questions. No preamble.",
+            HISTORY_SUMMARY_PROMPT_GENERIC,
         )
         .await
     }
 
     /// Coding chat rolling summary — preserve paths, errors, recent edits.
     pub async fn summarize_coding_session_history(&self, history_text: &str) -> Result<String> {
-        self.summarize_session_history_with_prompt(
-            history_text,
-            "Summarize this coding chat excerpt in 3-6 bullet lines for later context. \
-KEEP verbatim: file paths with line numbers (path:line), compile/test error text, \
-recently edited file list, and the last tool conclusion. \
-COMPRESS: long read_file/grep output, duplicate grep hits, old bash stdout (note exit code only). \
-No preamble.",
-        )
-        .await
+        self.summarize_session_history_with_prompt(history_text, HISTORY_SUMMARY_PROMPT_CODE)
+            .await
     }
 
     /// Ops / MCP triage rolling summary — preserve CI_KIND, verdicts, PR refs.
     pub async fn summarize_ops_session_history(&self, history_text: &str) -> Result<String> {
-        self.summarize_session_history_with_prompt(
-            history_text,
-            "Summarize this GitHub ops chat excerpt in 3-6 bullet lines for later context. \
-KEEP verbatim: CI_KIND lines, verdict (flaky/real/policy/unknown), owner/repo#N PR refs, \
-digest counts (attention/flaky/policy), failing workflow names, and triage conclusions. \
-COMPRESS: raw log excerpts and duplicate tool dumps. No preamble.",
-        )
-        .await
+        self.summarize_session_history_with_prompt(history_text, HISTORY_SUMMARY_PROMPT_OPS)
+            .await
     }
 
     async fn summarize_session_history_with_prompt(
@@ -2367,5 +2375,27 @@ mod tests {
             format_classify_digest_lines("acme/widget", 27400805815, "Backport checker", &policy);
         assert!(policy_lines[0]
             .contains("[27400805815](https://github.com/acme/widget/actions/runs/27400805815)"));
+    }
+
+    #[test]
+    fn history_summary_prompts_require_goal_and_constraints() {
+        for prompt in [
+            HISTORY_SUMMARY_PROMPT_GENERIC,
+            HISTORY_SUMMARY_PROMPT_CODE,
+            HISTORY_SUMMARY_PROMPT_OPS,
+        ] {
+            assert!(
+                prompt.contains("user's goal and hard constraints"),
+                "missing goal requirement: {prompt}"
+            );
+            assert!(
+                prompt.contains("open tasks"),
+                "missing open tasks: {prompt}"
+            );
+            assert!(
+                prompt.contains("archival"),
+                "missing archival framing: {prompt}"
+            );
+        }
     }
 }

@@ -191,7 +191,7 @@ where
 }
 
 fn default_history_summary_tokens() -> u32 {
-    256
+    320
 }
 
 fn default_reasoning_summary_tokens() -> u32 {
@@ -629,7 +629,7 @@ pub struct ChatConfig {
     pub compaction: ChatCompaction,
 }
 
-/// `bash_run` — LLM-reviewed local shell (`timeout_secs`, `max_output_chars`).
+/// `bash_run` — LLM-reviewed local shell (`timeout_secs` default 120, hard max 1800; `max_output_chars`).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BashToolConfig {
     #[serde(default = "default_bash_timeout_secs")]
@@ -648,7 +648,7 @@ impl Default for BashToolConfig {
 }
 
 fn default_bash_timeout_secs() -> u64 {
-    30
+    120
 }
 
 fn default_bash_max_output_chars() -> usize {

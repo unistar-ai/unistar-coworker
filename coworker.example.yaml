@@ -39,7 +39,7 @@ chat:
   # reasoning_only_warn_secs: 30 # stop stream when only reasoning grows (0 = off)
   # prompt: prompts/chat.md   # system prompt; skills: from frontmatter or chat.skills
   tool_mode: auto   # auto | native — 25B+ reference; lazy if VRAM tight
-  # bash: { timeout_secs: 30, max_output_chars: 512000 }  # large outputs → store (sqlite table or chat/tool-outputs/ files)
+  # bash: { timeout_secs: 120, max_output_chars: 512000 }  # default 120s, hard max 1800; per-call timeout_secs also ok
   # python: { timeout_secs: 30, max_output_chars: 512000, command: python3 }
   # web_fetch:
   #   timeout_secs: 30

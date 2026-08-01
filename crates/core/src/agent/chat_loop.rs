@@ -26,9 +26,10 @@ use crate::agent::chat_duplicate::{
 use crate::agent::chat_stream::persist_interim_assistant_message;
 
 use crate::agent::context::{
-    estimate_message_tokens, estimate_tools_tokens, format_tool_approval_pending_message,
-    format_tool_context_message, format_tool_user_question_pending_message,
-    format_tools_for_context_panel, history_token_budget, is_tool_approval_pending_transcript,
+    ensure_current_user_task, estimate_message_tokens, estimate_tools_tokens,
+    format_tool_approval_pending_message, format_tool_context_message,
+    format_tool_user_question_pending_message, format_tools_for_context_panel, history_token_budget,
+    is_current_user_task_content, is_tool_approval_pending_transcript,
     is_tool_user_question_pending_transcript, message_budget_for_tools,
     pack_session_history_with_llm, repair_native_tool_call_pairs, skill_body_for_context_panel,
     tool_names_from_definitions, trim_llm_messages_with_llm, trim_system_content, truncate_chars,
@@ -612,7 +613,9 @@ pub fn context_display_role(api_role: &str, content: &str) -> String {
         return "system".into();
     }
     let trimmed = content.trim_start();
-    if trimmed.starts_with(crate::engine::SESSION_CONTEXT_PREFIX) {
+    if trimmed.starts_with(crate::engine::SESSION_CONTEXT_PREFIX)
+        || is_current_user_task_content(trimmed)
+    {
         return "context".into();
     }
     if api_role == "assistant" {
@@ -634,6 +637,7 @@ pub fn context_display_role(api_role: &str, content: &str) -> String {
         return "reasoning".into();
     }
     if trimmed.starts_with("[earlier ")
+        || trimmed.starts_with("[session history summary")
         || trimmed.contains("omitted from context")
         || trimmed.starts_with("Identical `")
         || trimmed.starts_with("Same tool call repeated")
@@ -1127,6 +1131,7 @@ pub async fn run_chat_turn(
         )
         .await?,
     );
+    ensure_current_user_task(&mut llm_messages, user_task);
     prune_stale_missing_arg_nudges(&mut llm_messages);
 
     let approved_resume_seed = resume.as_ref().and_then(|r| {
@@ -1243,6 +1248,7 @@ pub async fn run_chat_turn(
             ),
         )
         .await?;
+        ensure_current_user_task(&mut llm_messages, user_task);
         emit_context_snapshot(
             &progress,
             &llm_messages,
@@ -3800,6 +3806,17 @@ mod tests {
         assert_eq!(
             context_display_role("user", "[session context]\nrepos: x"),
             "context"
+        );
+        assert_eq!(
+            context_display_role("user", "[current user task]\nfix CI"),
+            "context"
+        );
+        assert_eq!(
+            context_display_role(
+                "user",
+                "[session history summary — archival, not a new user request]\n- goal"
+            ),
+            "harness"
         );
         assert_eq!(context_display_role("user", "list open PRs"), "user");
     }

@@ -55,13 +55,16 @@ function useLiveDisplayState() {
 function LiveExtraPreview({
   live,
   showReasoning,
+  hideActivityFlow = false,
 }: {
   live: LiveTransportState;
   showReasoning: boolean;
+  /** When process steps already exist, activity is reflected in the header — skip duplicate row. */
+  hideActivityFlow?: boolean;
 }) {
   return (
     <>
-      {live.activityFlow && (
+      {live.activityFlow && !hideActivityFlow && (
         <div className="chat-process-preview-row kind-tool is-live">
           <span className="chat-process-preview-icon" aria-hidden="true">
             {live.activityFlow.kind === "Skill" ? (
@@ -204,7 +207,13 @@ export default function LiveZone() {
             defaultCollapsed
             variant="live"
             isLiveProgress={hasActiveProcess || chatBusy}
-            extraExpanded={<LiveExtraPreview live={live} showReasoning={showReasoning} />}
+            extraExpanded={
+              <LiveExtraPreview
+                live={live}
+                showReasoning={showReasoning}
+                hideActivityFlow={stats.tools > 0 || stats.thoughts > 0}
+              />
+            }
           />
         )}
 

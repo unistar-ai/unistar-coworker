@@ -191,7 +191,7 @@ If CI fails after your push, **fix and push again** until all jobs pass — do n
 - **Comments** — only for non-obvious harness invariants; prefer clear names.
 - **No new secrets** in repo; no real session dumps under `data/` in commits.
 - **Mutating behavior** — must stay behind approval unless config explicitly opts out.
-- **Context budget** — 64K-oriented; history uses ~40% of input; when over budget, older turns batch into one `[earlier context summary]` via LLM (`trim_llm_messages_with_llm`), then incremental trim if needed; harness nudges are never folded into summaries.
+- **Context budget** — 64K-oriented; history uses ~40% of input; when over budget, older turns batch into one archival `[earlier context summary]` via LLM (`trim_llm_messages_with_llm`), then incremental trim if needed; harness nudges, `[session context]`, and pinned `[current user task]` are never folded into summaries; the active user turn is not batch-collapsed mid-loop.
 
 When adding a chat tool, update: `tool_catalog.rs` `TOOLS` table, dispatch, and tests (see [`docs/tools.md`](./docs/tools.md)).
 

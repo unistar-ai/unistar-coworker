@@ -286,7 +286,7 @@ chat:
   tool_mode: auto        # auto | lazy | native
   # llm_step_timeout_secs: 180
   # reasoning_only_warn_secs: 30
-  # bash: { timeout_secs: 30, max_output_chars: 512000 }
+  # bash: { timeout_secs: 120, max_output_chars: 512000 }  # 硬上限 1800；bash_run 也可传 timeout_secs
   # python: { timeout_secs: 30, max_output_chars: 512000, command: python3 }
   # web_fetch:
   #   timeout_secs: 30

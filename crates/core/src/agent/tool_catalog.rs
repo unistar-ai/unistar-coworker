@@ -60,7 +60,7 @@ const TOOLS: &[ToolSpec] = &[
         name: "bash_run",
         blurb: "Run a shell command or short script after LLM safety review (no-approval path; prefer single-line for simple ops)",
         required: &["command"],
-        optional: &["cwd"],
+        optional: &["cwd", "timeout_secs"],
     },
     ToolSpec {
         name: "python_run",
@@ -741,6 +741,10 @@ fn prop_schema_for_arg(key: &str) -> Value {
             "items": { "type": "string" },
             "description": "Suggested answers shown as choices; user may still type a custom reply"
         }),
+        "timeout_secs" => serde_json::json!({
+            "type": "integer",
+            "description": "Optional wall-clock seconds for this bash_run (1–1800); defaults to chat.bash.timeout_secs. Use higher values for slow ops like large git clones."
+        }),
         _ => serde_json::json!({ "type": json_type_for_arg(key) }),
     }
 }
@@ -801,7 +805,7 @@ fn inferred_spec_fields(name: &str) -> (&'static [&'static str], &'static [&'sta
         return (&["category"], &[]);
     }
     if matches!(name, "bash_run") {
-        return (&["command"], &["cwd"]);
+        return (&["command"], &["cwd", "timeout_secs"]);
     }
     if matches!(name, "python_run") {
         return (&["code"], &["cwd"]);

@@ -23,11 +23,15 @@ Configured via `llm.context_limit` (default **64000**). The harness estimates to
 
 When estimated tokens exceed the budget:
 
-1. **LLM batch summary** (optional) — older turns rolled into `[earlier context summary]` via `trim_llm_messages_with_llm`.
+1. **LLM batch summary** (optional) — older turns rolled into `[earlier context summary — archival, not a new user request]` via `trim_llm_messages_with_llm`. Summaries must keep the **user goal, constraints, and open tasks** first; they are archival context, not new instructions.
 2. **Incremental trim** — `trim_llm_messages` compresses oldest tool results, then drops/summarizes middle messages while keeping a **tail** of recent turns (default protect last ~8 messages).
-3. **Harness nudges** are never folded into summaries — they stay addressable for the model.
+3. **Protected from fold** — harness nudges, `[session context]`, prior rolling summaries, and the pinned `[current user task]` for the in-flight turn. Messages **after** the last real user message (active turn) are not batch-collapsed mid-loop.
 
 Recent tool results (verification `bash_run`, `edit_file` outcomes) are prioritized in the protected tail during coding sessions.
+
+### Goal pinning
+
+Each chat turn injects a protected `[current user task]` message (verbatim user text) and re-asserts it after every compaction pass so the model does not lose the live goal when older turns are summarized.
 
 ## Large tool outputs
 

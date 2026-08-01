@@ -211,4 +211,51 @@ describe("liveParts", () => {
       expect(parts[0].group.steps.some((s) => s.output === "a.ts\nb.ts")).toBe(true);
     }
   });
+
+  it("merge appends line tools missing from stale WS parts", () => {
+    const lines = [
+      "you> hi",
+      "  … thinking",
+      "  → bash_run(command=ls)",
+      "  ✓ bash_run(command=ls)(12ms)",
+      "  → bash_run(command=pwd)",
+      "  ✓ bash_run(command=pwd)(3ms)",
+    ];
+    const wsParts: ChatMessagePart[] = [
+      { id: "r1", kind: "reasoning", text: "thinking" },
+    ];
+    const parts = resolveLiveProcessParts(wsParts, lines, {}, {}, {
+      streaming: null,
+      reasoning: null,
+      toolRunning: null,
+      toolRunningDetail: null,
+      toolPending: null,
+      compressing: false,
+      activityFlow: null,
+      turnPhase: null,
+    });
+    expect(parts.some((p) => p.kind === "reasoning")).toBe(true);
+    expect(parts.filter((p) => p.kind === "tool")).toHaveLength(2);
+  });
+
+  it("activityFlow alone is not active after tools exist", () => {
+    const parts: ChatMessagePart[] = [
+      {
+        id: "t1",
+        kind: "tool",
+        blockKey: "t1",
+        group: { toolName: "bash_run", status: "ok", ms: "5", args: null, steps: [] },
+      },
+    ];
+    expect(
+      isLiveProcessActive(parts, {
+        reasoning: null,
+        streaming: null,
+        toolRunning: null,
+        toolPending: null,
+        compressing: false,
+        activityFlow: { kind: "Skill", text: "Preparing skills…" },
+      }),
+    ).toBe(false);
+  });
 });

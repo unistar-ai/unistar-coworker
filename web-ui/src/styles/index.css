@@ -6666,6 +6666,7 @@ html.theme-transition * {
   padding: 1.25rem 1.35rem 0.85rem;
   border-bottom: 1px solid var(--border);
   background: var(--overlay);
+  flex-shrink: 0;
 }
 .approval-head-icon {
   font-size: 1.35rem;
@@ -6689,6 +6690,7 @@ html.theme-transition * {
   gap: 0.65rem;
   padding: 0.75rem 1.35rem;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .approval-tool-label {
   font-size: 11px;
@@ -6706,11 +6708,17 @@ html.theme-transition * {
   border-radius: 5px;
   border: 1px solid var(--border);
 }
+.approval-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .approval-payload {
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
-  padding: 0 1.35rem 0.85rem;
+  padding: 0.85rem 1.35rem;
 }
 .approval-payload-block {
   display: flex;
@@ -6735,14 +6743,14 @@ html.theme-transition * {
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 280px;
+  max-height: 200px;
   overflow: auto;
   color: var(--text);
 }
 .approval-detail {
-  padding: 1rem 1.35rem 0.85rem;
-  overflow: auto;
-  flex: 1 1 auto;
+  padding: 0.25rem 1.35rem 0.85rem;
+  overflow: visible;
+  flex: none;
   min-height: 0;
 }
 .approval-actions {
@@ -6754,6 +6762,7 @@ html.theme-transition * {
   border-top: 1px solid var(--border);
   padding-top: 0.65rem;
   background: var(--surface);
+  z-index: 1;
 }
 .approval-verdict-banner {
   display: flex;

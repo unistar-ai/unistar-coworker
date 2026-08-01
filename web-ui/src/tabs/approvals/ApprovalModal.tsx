@@ -121,40 +121,42 @@ function ModalInner({ dialog }: { dialog: ApprovalDialog }) {
               <code className="approval-tool-name">{parsed.toolName}</code>
             </div>
 
-            {payloadBlocks.length > 0 && (
-              <div className="approval-payload">
-                {payloadBlocks.map((b) => (
-                  <div key={b.label} className="approval-payload-block">
-                    <div className="approval-payload-label">{b.label}</div>
-                    <pre className="approval-payload-pre">{b.text}</pre>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="approval-detail">
-              {parsed.source === "llm-review" && (
-                <div
-                  className={`approval-verdict-banner verdict-${(parsed.verdict || "unknown").toLowerCase()}`}
-                >
-                  <span className="approval-verdict-icon">
-                    {parsed.verdict === "REJECT"
-                      ? <Ban size={16} />
-                      : parsed.verdict === "APPROVE"
-                        ? <Check size={16} />
-                        : <AlertTriangle size={16} />}
-                  </span>
-                  <div className="approval-verdict-text">
-                    <strong>LLM safety review · {parsed.verdict || "REVIEW"}</strong>
-                    <span>
-                      {parsed.verdict === "REJECT"
-                        ? "Automated review flagged risks — read before approving."
-                        : "Review passed — confirm to proceed."}
-                    </span>
-                  </div>
+            <div className="approval-scroll">
+              {payloadBlocks.length > 0 && (
+                <div className="approval-payload">
+                  {payloadBlocks.map((b) => (
+                    <div key={b.label} className="approval-payload-block">
+                      <div className="approval-payload-label">{b.label}</div>
+                      <pre className="approval-payload-pre">{b.text}</pre>
+                    </div>
+                  ))}
                 </div>
               )}
-              <ApprovalReason parsed={parsed} />
+
+              <div className="approval-detail">
+                {parsed.source === "llm-review" && (
+                  <div
+                    className={`approval-verdict-banner verdict-${(parsed.verdict || "unknown").toLowerCase()}`}
+                  >
+                    <span className="approval-verdict-icon">
+                      {parsed.verdict === "REJECT"
+                        ? <Ban size={16} />
+                        : parsed.verdict === "APPROVE"
+                          ? <Check size={16} />
+                          : <AlertTriangle size={16} />}
+                    </span>
+                    <div className="approval-verdict-text">
+                      <strong>LLM safety review · {parsed.verdict || "REVIEW"}</strong>
+                      <span>
+                        {parsed.verdict === "REJECT"
+                          ? "Automated review flagged risks — read before approving."
+                          : "Review passed — confirm to proceed."}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <ApprovalReason parsed={parsed} />
+              </div>
             </div>
 
             {dialog.deciding ? (

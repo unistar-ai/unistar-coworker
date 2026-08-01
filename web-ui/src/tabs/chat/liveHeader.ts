@@ -24,9 +24,12 @@ export function resolveLiveHeaderCandidate(
 ): LiveHeaderCandidate {
   const stats = partsProcessStats(parts);
   const settled = formatTurnProcessSummary(stats, elapsedMs);
+  // Stability key must ignore ticking elapsed — otherwise useStableLiveHeader
+  // never commits while the clock updates every 250ms.
+  const settledKey = formatTurnProcessSummary(stats, null);
 
   if (preferSummary && settled) {
-    return { key: `summary:${settled}`, text: settled, shimmer: false };
+    return { key: `summary:${settledKey}`, text: settled, shimmer: false };
   }
 
   const toolName = live.toolRunning || live.toolPending;
@@ -46,7 +49,10 @@ export function resolveLiveHeaderCandidate(
   if (live.compressing) {
     return { key: "compressing", text: "压缩上下文中", shimmer: true };
   }
-  if (live.activityFlow) {
+
+  // Skill/bootstrap activity is only a headline before real process parts exist.
+  // Once tools/thoughts are committed, prefer their summary over stale flow text.
+  if (live.activityFlow && stats.tools === 0 && stats.thoughts === 0) {
     const kind = live.activityFlow.kind === "Skill" ? "技能" : "活动";
     return {
       key: `activity:${live.activityFlow.kind}:${live.activityFlow.text}`,
@@ -56,7 +62,16 @@ export function resolveLiveHeaderCandidate(
   }
 
   if (settled) {
-    return { key: `summary:${settled}`, text: settled, shimmer: false };
+    return { key: `summary:${settledKey}`, text: settled, shimmer: false };
+  }
+
+  if (live.activityFlow) {
+    const kind = live.activityFlow.kind === "Skill" ? "技能" : "活动";
+    return {
+      key: `activity:${live.activityFlow.kind}:${live.activityFlow.text}`,
+      text: `${kind} · ${live.activityFlow.text}`,
+      shimmer: true,
+    };
   }
 
   const elapsed =

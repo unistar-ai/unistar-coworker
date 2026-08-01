@@ -43,6 +43,10 @@ pub async fn apply_event(state: &SharedState, ev: AppEvent) {
                 }
                 ChatProgress::ReasoningPartial { text } => {
                     s.set_chat_reasoning(Some(text.clone()));
+                    // Real model work supersedes skill-bootstrap banners.
+                    if s.chat_activity_flow.is_some() {
+                        s.set_chat_activity_flow(None);
+                    }
                 }
                 ChatProgress::ReasoningCompressing => {
                     s.set_chat_reasoning_compressing(true);
@@ -79,6 +83,8 @@ pub async fn apply_event(state: &SharedState, ev: AppEvent) {
                     s.set_chat_tool_pending(None);
                     s.set_chat_reasoning(None);
                     s.set_chat_reasoning_compressing(false);
+                    // Drop skill-bootstrap / prior activity once tools start.
+                    s.set_chat_activity_flow(None);
                     if crate::agent::chat_loop::is_flow_activity_tool(name) {
                         s.set_chat_tool_running(None);
                     } else {

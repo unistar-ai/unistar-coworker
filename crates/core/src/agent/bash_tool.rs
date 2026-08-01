@@ -26,6 +26,8 @@ const BASH_REVIEW_MAX_TOKENS: u32 = 1024;
 pub(crate) const REVIEW_JSON_RETRY_SUFFIX: &str = "\n\nCRITICAL: Your previous reply was not parseable. Output ONLY one JSON object matching the schema. No markdown fences, no commentary before or after.";
 const MAX_COMMAND_LINES: usize = 200;
 const MAX_COMMAND_CHARS: usize = 32_768;
+/// Hard ceiling for `chat.bash.timeout_secs` and per-call `timeout_secs` (30 minutes).
+const MAX_BASH_TIMEOUT_SECS: u64 = 1_800;
 
 pub fn is_bash_tool(name: &str) -> bool {
     name == BASH_RUN_TOOL
@@ -142,6 +144,7 @@ pub async fn execute_bash_tool(
 ) -> Result<ReviewGateOutcome> {
     let command = extract_command(args)?;
     let cwd = args.get("cwd").and_then(|v| v.as_str());
+    let timeout_secs = resolve_bash_timeout_secs(config, args);
 
     validate_command(command).map_err(|e| validation_err(e, Some(command)))?;
     if let Some(env) = bash_preflight_envelope(command) {
@@ -153,7 +156,8 @@ pub async fn execute_bash_tool(
     }
 
     Ok(ReviewGateOutcome::Executed(
-        run_bash_command(config, workspace, command, cwd, &review.reason_code).await?,
+        run_bash_command(config, workspace, command, cwd, timeout_secs, &review.reason_code)
+            .await?,
     ))
 }
 
@@ -165,8 +169,10 @@ pub async fn execute_bash_approved(
 ) -> Result<String> {
     let command = extract_command(args)?;
     let cwd = args.get("cwd").and_then(|v| v.as_str());
+    let timeout_secs = resolve_bash_timeout_secs(config, args);
     validate_command(command).map_err(|e| validation_err(e, Some(command)))?;
-    let mut out = run_bash_command(config, workspace, command, cwd, "HUMAN_APPROVE").await?;
+    let mut out =
+        run_bash_command(config, workspace, command, cwd, timeout_secs, "HUMAN_APPROVE").await?;
     if !out.starts_with("review:") {
         out = format!("review: HUMAN_APPROVE\n{out}");
     }
@@ -179,6 +185,24 @@ fn extract_command(args: &Value) -> Result<&str> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| CoworkerError::Workflow("bash_run needs non-empty command".into()))
+}
+
+/// Prefer per-call `timeout_secs`, else `chat.bash.timeout_secs`; clamp to 1..=1800.
+fn resolve_bash_timeout_secs(config: &BashToolConfig, args: &Value) -> u64 {
+    let requested = args
+        .get("timeout_secs")
+        .and_then(parse_positive_secs)
+        .unwrap_or(config.timeout_secs);
+    requested.clamp(1, MAX_BASH_TIMEOUT_SECS)
+}
+
+fn parse_positive_secs(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
+        .or_else(|| {
+            v.as_str()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+        })
 }
 
 fn validation_err(e: CoworkerError, command: Option<&str>) -> CoworkerError {
@@ -195,6 +219,7 @@ async fn run_bash_command(
     workspace: &Path,
     command: &str,
     cwd: Option<&str>,
+    timeout_secs: u64,
     review_reason: &str,
 ) -> Result<String> {
     let workdir =
@@ -202,8 +227,7 @@ async fn run_bash_command(
     let script_body = normalize_command_text(command);
 
     let started = std::time::Instant::now();
-    let output =
-        run_command_with_timeout(&script_body, &workdir, config.timeout_secs, command).await?;
+    let output = run_command_with_timeout(&script_body, &workdir, timeout_secs, command).await?;
     let elapsed_ms = started.elapsed().as_millis();
     let review = BashCommandReview {
         verdict: "APPROVE".into(),
@@ -809,7 +833,8 @@ async fn run_command_with_timeout(
     timeout_secs: u64,
     command_for_errors: &str,
 ) -> Result<CommandOutput> {
-    let timeout = Duration::from_secs(timeout_secs.clamp(1, 300));
+    let timeout_secs = timeout_secs.clamp(1, MAX_BASH_TIMEOUT_SECS);
+    let timeout = Duration::from_secs(timeout_secs);
     let is_multiline = command.contains('\n');
     let command = command.to_string();
     let cwd = cwd.to_path_buf();
@@ -951,6 +976,34 @@ mod tests {
         assert!(output_indicates_failure(
             "bash_run: `false`\nexit: 1 (1ms)\n"
         ));
+    }
+
+    #[test]
+    fn resolve_bash_timeout_prefers_arg_and_clamps() {
+        let config = BashToolConfig {
+            timeout_secs: 120,
+            max_output_chars: 512_000,
+        };
+        assert_eq!(
+            resolve_bash_timeout_secs(&config, &json!({})),
+            120
+        );
+        assert_eq!(
+            resolve_bash_timeout_secs(&config, &json!({ "timeout_secs": 900 })),
+            900
+        );
+        assert_eq!(
+            resolve_bash_timeout_secs(&config, &json!({ "timeout_secs": "600" })),
+            600
+        );
+        assert_eq!(
+            resolve_bash_timeout_secs(&config, &json!({ "timeout_secs": 0 })),
+            1
+        );
+        assert_eq!(
+            resolve_bash_timeout_secs(&config, &json!({ "timeout_secs": 99999 })),
+            MAX_BASH_TIMEOUT_SECS
+        );
     }
 
     #[test]

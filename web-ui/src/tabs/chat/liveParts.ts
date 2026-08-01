@@ -151,14 +151,15 @@ export function resolveLiveProcessParts(
   return applyLiveTransportToParts(base, live);
 }
 
-/** Fill empty tool `steps` from the richer line-parser parts (same tool order). */
+/** Fill empty tool `steps` from the richer line-parser parts (same tool order).
+ *  Also append any trailing line tools missing from a stale WS snapshot. */
 export function mergeWsPartsWithLineParts(
   wsParts: ChatMessagePart[],
   lineParts: ChatMessagePart[],
 ): ChatMessagePart[] {
   const lineTools = lineParts.filter((p): p is ToolPart => p.kind === "tool");
   let toolIdx = 0;
-  return wsParts.map((part) => {
+  const merged = wsParts.map((part) => {
     if (part.kind !== "tool") return part;
     const fallback = lineTools[toolIdx++];
     const steps = part.group.steps || [];
@@ -176,6 +177,12 @@ export function mergeWsPartsWithLineParts(
       },
     };
   });
+  if (toolIdx >= lineTools.length) return merged;
+
+  // WS snapshot lagged behind chat_lines — keep reasoning/text order from WS,
+  // then append the tools the line parser already knows about.
+  const extras = lineTools.slice(toolIdx).map((t) => ({ ...t }));
+  return [...merged, ...extras];
 }
 
 /** Part-level + transport-level "process still running" (Cherry part hold). */
@@ -193,7 +200,12 @@ export function isLiveProcessActive(
 ): boolean {
   if (live.toolRunning || live.toolPending) return true;
   if (live.reasoning && !live.streaming) return true;
-  if (live.compressing || live.activityFlow) return true;
+  if (live.compressing) return true;
+  // Skill bootstrap / activity banners only hold the panel before real work.
+  if (live.activityFlow) {
+    const stats = partsProcessStats(parts);
+    if (stats.tools === 0 && stats.thoughts === 0) return true;
+  }
   for (let i = parts.length - 1; i >= 0; i--) {
     const p = parts[i];
     if (p.kind === "tool") {

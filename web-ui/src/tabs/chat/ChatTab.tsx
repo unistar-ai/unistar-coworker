@@ -189,25 +189,12 @@ export default function ChatTab() {
     }
   }, [sessionId, clearFollowUpQueue]);
 
-  // Ctrl/Cmd+F opens in-chat search.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "f") {
-        const target = e.target as HTMLElement;
-        // Don't intercept browser's native find when already in a text field.
-        if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
-        e.preventDefault();
-        setSearchOpen(true);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
   // Local drawer state for the mobile context panel. The server-side
   // chat_context_visible flag drives the desktop column; on mobile we layer a
   // local "drawer open" toggle on top so the panel can be shown/hidden as an
   // overlay without round-tripping through the backend for every toggle.
   const [mobileCtxOpen, setMobileCtxOpen] = useState(false);
+  // In-chat search: header button only (Ctrl/Cmd+F left to the browser).
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
@@ -395,7 +382,7 @@ export default function ChatTab() {
                 type="button"
                 className="btn-header-action btn-header-search"
                 onClick={() => setSearchOpen((v) => !v)}
-                title="搜索对话（Ctrl/Cmd+F）"
+                title="搜索对话"
               >
                 <Search size={14} className="btn-header-icon" />
                 <span className="btn-header-label">搜索</span>

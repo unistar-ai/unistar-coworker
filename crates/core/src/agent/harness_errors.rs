@@ -680,8 +680,9 @@ pub fn bash_validation_envelope(message: &str, command: Option<&str>) -> ErrorEn
             "Command exceeded the configured bash timeout",
             message.to_string(),
             vec![
-                "Narrow scope (smaller path, head/tail limits)".into(),
-                "Split into smaller sequential bash_run calls".into(),
+                "Raise chat.bash.timeout_secs (default 120, max 1800) for slow ops like large git clones".into(),
+                "Or pass timeout_secs on this bash_run call (1–1800)".into(),
+                "Narrow scope or split into smaller sequential bash_run calls".into(),
             ],
         )
     } else if low.contains("cwd")

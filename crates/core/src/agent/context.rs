@@ -4,10 +4,20 @@ use std::collections::HashMap;
 
 use crate::agent::budget::TokenBudget;
 use crate::agent::parse::{parse_issue_line, parse_pr_line};
+use crate::engine::SESSION_CONTEXT_PREFIX;
 use crate::error::Result;
 use crate::llm::{LlmClient, LlmTurnMessage};
 use crate::store::{ChatMessage, ChatRole};
 use serde_json::{json, Value};
+
+/// Pinned verbatim user goal for the in-flight turn (survives compaction).
+pub const CURRENT_USER_TASK_PREFIX: &str = "[current user task]";
+/// Rolling summary of dropped session history — archival, not a new request.
+pub const SESSION_HISTORY_SUMMARY_PREFIX: &str =
+    "[session history summary — archival, not a new user request]";
+/// Mid-session collapse of older turns — archival, not a new request.
+pub const EARLIER_CONTEXT_SUMMARY_PREFIX: &str =
+    "[earlier context summary — archival, not a new user request]";
 
 /// Rough token estimate (~4 chars per token for Latin/mixed text).
 pub fn estimate_tokens(text: &str) -> u32 {
@@ -1207,7 +1217,10 @@ pub async fn pack_session_history_with_llm(
         if !summary.trim().is_empty() {
             out.insert(
                 0,
-                LlmTurnMessage::new("user", format!("[session history summary]\n{summary}")),
+                LlmTurnMessage::new(
+                    "user",
+                    format!("{SESSION_HISTORY_SUMMARY_PREFIX}\n{summary}"),
+                ),
             );
             repair_native_tool_call_pairs(&mut out);
             return Ok(out);
@@ -1369,9 +1382,50 @@ const TOOL_SUMMARY_PREVIEW_CHARS: usize = 1_200;
 /// Prior rolling summaries produced when context exceeded the budget.
 pub fn is_rolling_summary_content(content: &str) -> bool {
     let t = content.trim_start();
-    t.starts_with("[session history summary]")
-        || t.starts_with("[earlier context summary]")
+    // Match both archival markers and legacy prefixes without the disclaimer.
+    t.starts_with("[session history summary")
+        || t.starts_with("[earlier context summary")
         || (t.starts_with("[earlier ") && t.contains("omitted from context"))
+}
+
+/// Pinned `[current user task]` anchor injected for the in-flight turn.
+pub fn is_current_user_task_content(content: &str) -> bool {
+    content.trim_start().starts_with(CURRENT_USER_TASK_PREFIX)
+}
+
+/// Format the protected current-task anchor message.
+pub fn format_current_user_task_message(task: &str) -> String {
+    format!("{CURRENT_USER_TASK_PREFIX}\n{}", task.trim())
+}
+
+/// Ensure a protected `[current user task]` message exists (insert or refresh).
+/// Placed after system messages and optional `[session context]`.
+pub fn ensure_current_user_task(messages: &mut Vec<LlmTurnMessage>, task: &str) {
+    let trimmed = task.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let body = format_current_user_task_message(trimmed);
+    if let Some(idx) = messages
+        .iter()
+        .position(|m| is_current_user_task_content(&m.content))
+    {
+        messages[idx].content = body;
+        return;
+    }
+    let mut insert_at = 0usize;
+    while insert_at < messages.len() && messages[insert_at].role == "system" {
+        insert_at += 1;
+    }
+    if insert_at < messages.len()
+        && messages[insert_at]
+            .content
+            .trim_start()
+            .starts_with(SESSION_CONTEXT_PREFIX)
+    {
+        insert_at += 1;
+    }
+    messages.insert(insert_at, LlmTurnMessage::new("user", body));
 }
 
 /// Parse `[N earlier message(s) omitted from context …]` markers.
@@ -1398,9 +1452,9 @@ pub fn analyze_context_trim_metadata(messages: &[LlmTurnMessage]) -> (u32, Optio
         let t = m.content.trim_start();
         if let Some(n) = parse_omitted_message_count(t) {
             omitted_turns = omitted_turns.saturating_add(n);
-        } else if t.starts_with("[session history summary]") {
+        } else if t.starts_with("[session history summary") {
             session_summary = true;
-        } else if t.starts_with("[earlier context summary]") {
+        } else if t.starts_with("[earlier context summary") {
             context_summaries += 1;
         } else if t.starts_with("[summarized tool_result") {
             summarized_tools += 1;
@@ -1472,10 +1526,35 @@ fn is_context_protected_content(content: &str) -> bool {
     is_harness_nudge_content(content)
         || is_rolling_summary_content(content)
         || is_reasoning_summary_content(content)
+        || is_current_user_task_content(content)
+        || content.trim_start().starts_with(SESSION_CONTEXT_PREFIX)
+}
+
+/// True for a genuine user turn (not harness, summaries, session context, or tool transcripts).
+fn is_real_user_message(msg: &LlmTurnMessage) -> bool {
+    if msg.role != "user" {
+        return false;
+    }
+    let c = msg.content.as_str();
+    if is_context_protected_content(c) || is_tool_result_transcript(c) {
+        return false;
+    }
+    true
+}
+
+fn last_real_user_message_index(messages: &[LlmTurnMessage]) -> Option<usize> {
+    messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, m)| is_real_user_message(m).then_some(i))
 }
 
 fn collapsible_indices_for_summary(messages: &[LlmTurnMessage], tail_protect: usize) -> Vec<usize> {
-    let collapse_end = messages.len().saturating_sub(tail_protect);
+    let tail_end = messages.len().saturating_sub(tail_protect);
+    // Never fold the active user turn (tools/assistant after the last real user message).
+    let active_turn_start = last_real_user_message_index(messages).unwrap_or(tail_end);
+    let collapse_end = tail_end.min(active_turn_start);
     (1..collapse_end)
         .filter(|&i| !is_context_protected_content(&messages[i].content))
         .collect()
@@ -1516,7 +1595,10 @@ async fn try_collapse_old_messages_with_llm(
         }
         messages.insert(
             insert_at,
-            LlmTurnMessage::new("user", format!("[earlier context summary]\n{summary}")),
+            LlmTurnMessage::new(
+                "user",
+                format!("{EARLIER_CONTEXT_SUMMARY_PREFIX}\n{summary}"),
+            ),
         );
     }
     Ok(())
@@ -2445,6 +2527,12 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
         assert!(is_rolling_summary_content(
             "[earlier context summary]\n- reran CI on acme/widget"
         ));
+        assert!(is_rolling_summary_content(
+            "[session history summary — archival, not a new user request]\n- goal: fix CI"
+        ));
+        assert!(is_rolling_summary_content(
+            "[earlier context summary — archival, not a new user request]\n- open: rerun jobs"
+        ));
         assert!(!is_rolling_summary_content(
             "tool_result(pr_list_open):\n#1"
         ));
@@ -2463,6 +2551,67 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
         msgs.push(LlmTurnMessage::new("user", "tail2"));
         let idx = collapsible_indices_for_summary(&msgs, 2);
         assert_eq!(idx, vec![1, 3]);
+    }
+
+    #[test]
+    fn collapsible_indices_exclude_active_user_turn() {
+        let msgs = vec![
+            LlmTurnMessage::new("system", "sys"),
+            LlmTurnMessage::new("user", "old goal"),
+            LlmTurnMessage::tool_result("bash_run", "exit 0"),
+            LlmTurnMessage::new("assistant", "done with old"),
+            LlmTurnMessage::new("user", "fix the flaky CI on PR #42 only"),
+            LlmTurnMessage::tool_result("bash_run", "gh pr view 42"),
+            LlmTurnMessage::new("assistant", "working"),
+        ];
+        // Protect last 2 messages; active turn starts at index 4.
+        let idx = collapsible_indices_for_summary(&msgs, 2);
+        assert_eq!(idx, vec![1, 2, 3]);
+        assert!(!idx.contains(&4));
+        assert!(!idx.contains(&5));
+    }
+
+    #[test]
+    fn ensure_current_user_task_survives_protected_and_refresh() {
+        let mut msgs = vec![
+            LlmTurnMessage::new("system", "sys"),
+            LlmTurnMessage::new("user", "[session context]\nrepos: x"),
+            LlmTurnMessage::new("user", "old packed history"),
+        ];
+        ensure_current_user_task(&mut msgs, "backport PR #18838 to release branches");
+        assert!(is_current_user_task_content(&msgs[2].content));
+        assert!(msgs[2].content.contains("backport PR #18838"));
+        assert!(is_context_protected_content(&msgs[2].content));
+        assert!(is_context_protected_content("[session context]\nrepos: x"));
+
+        ensure_current_user_task(&mut msgs, "updated goal text");
+        let anchors: Vec<_> = msgs
+            .iter()
+            .filter(|m| is_current_user_task_content(&m.content))
+            .collect();
+        assert_eq!(anchors.len(), 1);
+        assert!(anchors[0].content.contains("updated goal text"));
+    }
+
+    #[test]
+    fn trim_does_not_remove_current_user_task_anchor() {
+        let mut msgs = vec![LlmTurnMessage::new("system", "sys")];
+        ensure_current_user_task(&mut msgs, "keep this goal across compaction");
+        for i in 0..20 {
+            msgs.push(LlmTurnMessage::new(
+                "user",
+                format!("filler message {i} {}", "x".repeat(200)),
+            ));
+        }
+        msgs.push(LlmTurnMessage::new("user", "latest user turn"));
+        msgs.push(LlmTurnMessage::tool_result("bash_run", "ok"));
+        trim_llm_messages(&mut msgs, 800, CompactionStrategy::Code);
+        assert!(
+            msgs.iter()
+                .any(|m| is_current_user_task_content(&m.content)
+                    && m.content.contains("keep this goal across compaction")),
+            "current user task must survive trim"
+        );
     }
 
     #[test]
