@@ -28,8 +28,8 @@ use crate::agent::chat_stream::persist_interim_assistant_message;
 use crate::agent::context::{
     ensure_current_user_task, estimate_message_tokens, estimate_tools_tokens,
     format_tool_approval_pending_message, format_tool_context_message,
-    format_tool_user_question_pending_message, format_tools_for_context_panel, history_token_budget,
-    is_current_user_task_content, is_tool_approval_pending_transcript,
+    format_tool_user_question_pending_message, format_tools_for_context_panel,
+    history_token_budget, is_current_user_task_content, is_tool_approval_pending_transcript,
     is_tool_user_question_pending_transcript, message_budget_for_tools,
     pack_session_history_with_llm, repair_native_tool_call_pairs, skill_body_for_context_panel,
     tool_names_from_definitions, trim_llm_messages_with_llm, trim_system_content, truncate_chars,

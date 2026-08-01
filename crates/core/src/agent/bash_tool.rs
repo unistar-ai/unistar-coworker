@@ -156,8 +156,15 @@ pub async fn execute_bash_tool(
     }
 
     Ok(ReviewGateOutcome::Executed(
-        run_bash_command(config, workspace, command, cwd, timeout_secs, &review.reason_code)
-            .await?,
+        run_bash_command(
+            config,
+            workspace,
+            command,
+            cwd,
+            timeout_secs,
+            &review.reason_code,
+        )
+        .await?,
     ))
 }
 
@@ -171,8 +178,15 @@ pub async fn execute_bash_approved(
     let cwd = args.get("cwd").and_then(|v| v.as_str());
     let timeout_secs = resolve_bash_timeout_secs(config, args);
     validate_command(command).map_err(|e| validation_err(e, Some(command)))?;
-    let mut out =
-        run_bash_command(config, workspace, command, cwd, timeout_secs, "HUMAN_APPROVE").await?;
+    let mut out = run_bash_command(
+        config,
+        workspace,
+        command,
+        cwd,
+        timeout_secs,
+        "HUMAN_APPROVE",
+    )
+    .await?;
     if !out.starts_with("review:") {
         out = format!("review: HUMAN_APPROVE\n{out}");
     }
@@ -199,10 +213,7 @@ fn resolve_bash_timeout_secs(config: &BashToolConfig, args: &Value) -> u64 {
 fn parse_positive_secs(v: &Value) -> Option<u64> {
     v.as_u64()
         .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
-        .or_else(|| {
-            v.as_str()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-        })
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
 }
 
 fn validation_err(e: CoworkerError, command: Option<&str>) -> CoworkerError {
@@ -984,10 +995,7 @@ mod tests {
             timeout_secs: 120,
             max_output_chars: 512_000,
         };
-        assert_eq!(
-            resolve_bash_timeout_secs(&config, &json!({})),
-            120
-        );
+        assert_eq!(resolve_bash_timeout_secs(&config, &json!({})), 120);
         assert_eq!(
             resolve_bash_timeout_secs(&config, &json!({ "timeout_secs": 900 })),
             900

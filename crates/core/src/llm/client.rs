@@ -105,13 +105,15 @@ pub struct LlmClient {
     concurrency: Arc<Semaphore>,
 }
 
-const HISTORY_SUMMARY_PROMPT_GENERIC: &str = "Summarize this chat session excerpt in 4-8 bullet lines for later context. \
+const HISTORY_SUMMARY_PROMPT_GENERIC: &str =
+    "Summarize this chat session excerpt in 4-8 bullet lines for later context. \
 FIRST bullets MUST cover: (1) the user's goal and hard constraints (verbatim if short), \
 (2) open tasks / blockers / explicit \"do not\" scope limits. \
 THEN keep PR numbers, decisions, tool outcomes, and open questions. \
 This summary is archival — not a new user request. No preamble.";
 
-const HISTORY_SUMMARY_PROMPT_CODE: &str = "Summarize this coding chat excerpt in 4-8 bullet lines for later context. \
+const HISTORY_SUMMARY_PROMPT_CODE: &str =
+    "Summarize this coding chat excerpt in 4-8 bullet lines for later context. \
 FIRST bullets MUST cover: (1) the user's goal and hard constraints (verbatim if short), \
 (2) open tasks / blockers / what not to do. \
 THEN KEEP verbatim: file paths with line numbers (path:line), compile/test error text, \
@@ -119,7 +121,8 @@ recently edited file list, and the last tool conclusion. \
 COMPRESS: long read_file/grep output, duplicate grep hits, old bash stdout (note exit code only). \
 This summary is archival — not a new user request. No preamble.";
 
-const HISTORY_SUMMARY_PROMPT_OPS: &str = "Summarize this GitHub ops chat excerpt in 4-8 bullet lines for later context. \
+const HISTORY_SUMMARY_PROMPT_OPS: &str =
+    "Summarize this GitHub ops chat excerpt in 4-8 bullet lines for later context. \
 FIRST bullets MUST cover: (1) the user's goal and hard constraints (verbatim if short), \
 (2) open tasks / blockers / triage still pending. \
 THEN KEEP verbatim: CI_KIND lines, verdict (flaky/real/policy/unknown), owner/repo#N PR refs, \
@@ -848,11 +851,8 @@ No preamble or markdown fences.";
 
     /// Rolling summary of older chat turns (think=false).
     pub async fn summarize_session_history(&self, history_text: &str) -> Result<String> {
-        self.summarize_session_history_with_prompt(
-            history_text,
-            HISTORY_SUMMARY_PROMPT_GENERIC,
-        )
-        .await
+        self.summarize_session_history_with_prompt(history_text, HISTORY_SUMMARY_PROMPT_GENERIC)
+            .await
     }
 
     /// Coding chat rolling summary — preserve paths, errors, recent edits.

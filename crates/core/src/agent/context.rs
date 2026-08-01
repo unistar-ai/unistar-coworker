@@ -2607,9 +2607,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
         msgs.push(LlmTurnMessage::tool_result("bash_run", "ok"));
         trim_llm_messages(&mut msgs, 800, CompactionStrategy::Code);
         assert!(
-            msgs.iter()
-                .any(|m| is_current_user_task_content(&m.content)
-                    && m.content.contains("keep this goal across compaction")),
+            msgs.iter().any(|m| is_current_user_task_content(&m.content)
+                && m.content.contains("keep this goal across compaction")),
             "current user task must survive trim"
         );
     }
