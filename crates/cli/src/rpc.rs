@@ -256,8 +256,8 @@ fn rpc_progress_json(p: &coworker_core::agent::chat_loop::ChatProgress) -> Optio
         } => {
             serde_json::json!({"stage": "ask_user", "question": question, "options": options})
         }
-        ChatProgress::UserAnswerResolved { answer_preview, .. } => {
-            serde_json::json!({"stage": "ask_user_answered", "answer": answer_preview})
+        ChatProgress::UserAnswerResolved { answer, .. } => {
+            serde_json::json!({"stage": "ask_user_answered", "answer": answer})
         }
         ChatProgress::ReasoningSummary { preview, .. } => {
             serde_json::json!({"stage": "reasoning_summary", "preview": preview})

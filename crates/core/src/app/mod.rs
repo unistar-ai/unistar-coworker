@@ -246,7 +246,7 @@ pub struct AppState {
     pub chat_session_id: Option<uuid::Uuid>,
     /// Inline approval from the current chat turn — resolved with y/n on Chat tab.
     pub chat_pending_approval: Option<ChatPendingApproval>,
-    /// Inline `ask_user` question — next chat message is the answer.
+    /// Inline `ask_user` question — next chat submit is applied as the tool result.
     pub chat_pending_user_question: Option<ChatPendingUserQuestion>,
     /// Centered approval popup (blocks other keys until decided).
     pub approval_dialog: Option<ApprovalDialog>,
@@ -503,12 +503,16 @@ impl AppState {
         self.bump_chat_render();
     }
 
-    pub fn resolve_chat_user_question(&mut self, id: uuid::Uuid, answer_preview: &str) {
+    pub fn resolve_chat_user_question(&mut self, id: uuid::Uuid, answer: &str) {
         if let Some(pending) = &self.chat_pending_user_question {
             if pending.id == id {
                 if pending.line_index < self.chat_lines.len() {
-                    self.chat_lines[pending.line_index] =
-                        format!("  ✓ user answered: {answer_preview}");
+                    let preview = crate::agent::context::truncate_chars(answer.trim(), 80);
+                    let idx = pending.line_index;
+                    self.chat_lines[idx] = format!("  ✓ ask_user: {preview}");
+                    let body = crate::agent::ask_user_tool::format_user_answer_body(answer);
+                    let output = format!("tool_result(ask_user):\n{body}");
+                    self.record_chat_tool_output(idx, output);
                 }
                 self.chat_pending_user_question = None;
                 self.bump_chat_render();
@@ -1865,5 +1869,57 @@ repos: [acme/widget]
         );
         assert!(ctx.tool_names.contains(&"bash_run".to_string()));
         assert!(!ctx.tools_body.is_empty(), "expected non-empty tools_body");
+    }
+
+    #[test]
+    fn resolve_ask_user_updates_tool_line_not_you_row() {
+        let qid = uuid::Uuid::new_v4();
+        let mut state = AppState::new(
+            serde_yaml::from_str(
+                r#"
+llm: { base_url: http://localhost:11434/v1, model: m, context_limit: 64000 }
+chat: { enabled: true }
+storage: { backend: json, path: ./data }
+repos: [acme/widget]
+"#,
+            )
+            .expect("parse config"),
+            "coworker.yaml".into(),
+        );
+        state.push_chat_line("you> create backport");
+        state.push_chat_line("  ❓ ask_user: which branch?");
+        let line_index = state.chat_lines.len() - 1;
+        state.set_chat_pending_user_question(Some(ChatPendingUserQuestion {
+            id: qid,
+            session_id: uuid::Uuid::new_v4(),
+            question: "which branch?".into(),
+            options: vec![],
+            context: None,
+            tool_call_id: "ask1".into(),
+            tool_args_json: "{}".into(),
+            line_index,
+        }));
+
+        state.resolve_chat_user_question(qid, "release/3.9");
+
+        assert!(state.chat_pending_user_question.is_none());
+        assert!(
+            !state
+                .chat_lines
+                .iter()
+                .any(|l| l.starts_with("you> release")),
+            "answer must not appear as a user turn"
+        );
+        assert!(
+            state.chat_lines[line_index].starts_with("  ✓ ask_user:"),
+            "pending row should become completed ask_user tool: {}",
+            state.chat_lines[line_index]
+        );
+        let out = state
+            .chat_tool_outputs
+            .get(&line_index)
+            .expect("tool output recorded");
+        assert!(out.contains("User answered:"));
+        assert!(out.contains("release/3.9"));
     }
 }

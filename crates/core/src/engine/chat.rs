@@ -21,7 +21,8 @@ impl Engine {
         session_id: Option<Uuid>,
         user_message: &str,
     ) -> Result<ChatTurnResult> {
-        // If the session is paused on `ask_user`, the next user message is the answer.
+        // If the session is paused on `ask_user`, the next chat message is the
+        // tool answer (stored/shown as ask_user tool result, not a user turn).
         if let Some(sid) = session_id {
             if let Some(resume) =
                 pending_ask_user_resume(self.store.as_ref(), sid, user_message).await?
@@ -30,7 +31,7 @@ impl Engine {
                     let mut s = self.state.write().await;
                     s.chat_busy = true;
                     s.chat_scroll_from_bottom = 0;
-                    s.push_chat_line(format!("you> {user_message}"));
+                    // Answer is applied as the ask_user tool result — not a `you>` user turn.
                     s.push_log(
                         "info",
                         format!("chat: answering ask_user {}", resume.question_id),

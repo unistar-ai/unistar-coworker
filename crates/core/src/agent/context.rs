@@ -3085,6 +3085,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                 parent_message_id: None,
                 branch_index: None,
             },
+            // Legacy sessions may still have an echo User row — keep skipping it.
             ChatMessage {
                 id: Uuid::new_v4(),
                 session_id: session,
@@ -3110,6 +3111,66 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                 .iter()
                 .any(|m| m.role == "tool" && m.content.contains(answer)),
             "tool result should retain the answer"
+        );
+    }
+
+    #[test]
+    fn pack_history_ask_user_answer_without_echo_user_row() {
+        let session = Uuid::new_v4();
+        let answer = "use release/3.9";
+        let history = vec![
+            ChatMessage {
+                id: Uuid::new_v4(),
+                session_id: session,
+                role: ChatRole::User,
+                content: "create backport PRs".into(),
+                ts: Utc::now(),
+                tool_name: None,
+                tool_calls_json: None,
+                tool_call_id: None,
+                reasoning_original: None,
+                parent_message_id: None,
+                branch_index: None,
+            },
+            ChatMessage {
+                id: Uuid::new_v4(),
+                session_id: session,
+                role: ChatRole::Assistant,
+                content: String::new(),
+                ts: Utc::now(),
+                tool_name: None,
+                tool_calls_json: Some(
+                    r#"[{"id":"ask1","name":"ask_user","arguments":{"question":"which branch?"}}]"#
+                        .into(),
+                ),
+                tool_call_id: None,
+                reasoning_original: None,
+                parent_message_id: None,
+                branch_index: None,
+            },
+            ChatMessage {
+                id: Uuid::new_v4(),
+                session_id: session,
+                role: ChatRole::Tool,
+                content: format!("tool_result(ask_user):\nargs: {{}}\n\nUser answered:\n{answer}"),
+                ts: Utc::now(),
+                tool_name: Some("ask_user".into()),
+                tool_calls_json: Some("{}".into()),
+                tool_call_id: Some("ask1".into()),
+                reasoning_original: None,
+                parent_message_id: None,
+                branch_index: None,
+            },
+        ];
+        let packed = pack_session_history(&history, 20, 100_000);
+        let users: Vec<_> = packed.iter().filter(|m| m.role == "user").collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].content, "create backport PRs");
+        assert!(
+            packed
+                .iter()
+                .any(|m| m.role == "tool" && m.content.contains(answer)),
+            "answer must live on the ask_user tool result"
         );
     }
 

@@ -195,16 +195,16 @@ pub async fn apply_event(state: &SharedState, ev: AppEvent) {
                 }
                 ChatProgress::UserAnswerResolved {
                     question_id,
-                    answer_preview,
+                    answer,
                 } => {
                     s.set_chat_streaming(None);
                     s.set_chat_tool_pending(None);
                     s.set_chat_reasoning(None);
                     s.set_chat_reasoning_compressing(false);
                     s.set_chat_tool_running(None);
-                    // Update the pending ask_user line in place — do not also
-                    // push a second "user answered" row (process peek duplicates).
-                    s.resolve_chat_user_question(*question_id, answer_preview);
+                    // Update the pending ask_user tool line in place — answer is the
+                    // tool result, not a separate user message.
+                    s.resolve_chat_user_question(*question_id, answer);
                 }
                 ChatProgress::ReasoningSummary { body, original, .. } => {
                     s.set_chat_streaming(None);

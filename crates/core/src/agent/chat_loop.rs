@@ -182,7 +182,7 @@ pub enum ChatProgress {
         approved: bool,
         detail: String,
     },
-    /// `ask_user` paused — waiting for the next user message as the answer.
+    /// `ask_user` paused — waiting for a human answer (applied as the tool result).
     UserQuestionQueued {
         question_id: Uuid,
         session_id: Uuid,
@@ -195,7 +195,8 @@ pub enum ChatProgress {
     /// User answered an `ask_user` pause; turn continues.
     UserAnswerResolved {
         question_id: Uuid,
-        answer_preview: String,
+        /// Full answer text (also used as the ask_user tool result body).
+        answer: String,
     },
     /// Summarizing streamed thinking via think=false LLM before the next step.
     ReasoningCompressing,
@@ -408,8 +409,9 @@ impl ChatProgress {
                 let preview = truncate_chars(question, 80);
                 format!("  ❓ ask_user: {preview}")
             }
-            Self::UserAnswerResolved { answer_preview, .. } => {
-                format!("  ✓ user answered: {answer_preview}")
+            Self::UserAnswerResolved { answer, .. } => {
+                let preview = truncate_chars(answer.trim(), 80);
+                format!("  ✓ ask_user: {preview}")
             }
             Self::ReasoningCompressing => "  … summarizing reasoning".into(),
             Self::DuplicateToolBlocked {
@@ -950,17 +952,9 @@ pub async fn run_chat_turn(
             })?;
         (history, turn_user_id)
     } else {
-        let turn_user_id = if let Some(ref answer_resume) = resume_user_answer {
-            append_message(
-                store.as_ref(),
-                &session.id,
-                ChatRole::User,
-                &answer_resume.answer,
-                None,
-                None,
-                None,
-            )
-            .await?
+        let turn_user_id = if resume_user_answer.is_some() {
+            // ask_user answers become the tool result only — do not append a User row.
+            Uuid::nil()
         } else if !is_resume {
             append_message(
                 store.as_ref(),
@@ -988,17 +982,8 @@ pub async fn run_chat_turn(
         };
         (history, turn_user_id)
     };
-    let user_task = if resume_user_answer.is_some() {
-        // Prefer the original task (user message before the answer we just appended).
-        history
-            .iter()
-            .rev()
-            .filter(|m| m.role == ChatRole::User)
-            .nth(1)
-            .or_else(|| history.iter().rev().find(|m| m.role == ChatRole::User))
-            .map(|m| m.content.clone())
-            .unwrap_or_default()
-    } else if resume.is_some() {
+    let user_task = if resume_user_answer.is_some() || resume.is_some() {
+        // Original user task (answer is not stored as a User message).
         history
             .iter()
             .rev()
@@ -2469,7 +2454,7 @@ async fn apply_user_answer_resolution(
         progress,
         ChatProgress::UserAnswerResolved {
             question_id: *question_id,
-            answer_preview: truncate_chars(answer.trim(), 80),
+            answer: answer.trim().to_string(),
         },
     );
     Ok(())
