@@ -20,7 +20,7 @@ pub(crate) async fn run_doctor(
     let report = diagnostics::run_checks_with_extras(config_override.clone(), extras).await;
 
     if let Some(path) = bundle {
-        write_bundle(&path, &report, config_override.as_ref())?;
+        write_bundle(&path, &report, config_override.as_ref()).await?;
         if !json {
             let tty = use_color_stdout();
             println!(
@@ -72,7 +72,7 @@ fn zip_err(e: impl std::fmt::Display) -> CoworkerError {
     CoworkerError::Workflow(format!("zip: {e}"))
 }
 
-fn write_bundle(
+async fn write_bundle(
     zip_path: &std::path::Path,
     report: &DoctorReport,
     config_override: Option<&PathBuf>,
@@ -96,13 +96,30 @@ fn write_bundle(
     zip.write_all(doctor_json.as_bytes())?;
 
     let config_path = resolve_config_path(config_override);
-    if let Some(path) = config_path {
+    if let Some(path) = &config_path {
         if path.exists() {
-            let raw = std::fs::read_to_string(&path)?;
+            let raw = std::fs::read_to_string(path)?;
             let redacted = diagnostics::redact_coworker_yaml(&raw);
             zip.start_file("coworker.yaml", opts).map_err(zip_err)?;
             zip.write_all(redacted.as_bytes())?;
         }
+    }
+
+    // LLM request log tail (metadata-only lines; see llm/request_log.rs).
+    if let Some(tail) = read_file_tail(
+        std::path::Path::new(".coworker/data/logs/llm.jsonl"),
+        256 * 1024,
+    ) {
+        zip.start_file("logs/llm.jsonl", opts).map_err(zip_err)?;
+        zip.write_all(&tail)?;
+    }
+
+    // Recent chat session snapshot (best-effort; skipped when config/store
+    // is broken — that state is already reflected in doctor.json).
+    if let Some(sessions) = collect_session_snapshot(config_path.as_ref()).await {
+        let text = serde_json::to_string_pretty(&sessions).map_err(CoworkerError::Json)?;
+        zip.start_file("sessions.json", opts).map_err(zip_err)?;
+        zip.write_all(text.as_bytes())?;
     }
 
     let meta = serde_json::json!({
@@ -117,6 +134,43 @@ fn write_bundle(
 
     zip.finish().map_err(zip_err)?;
     Ok(())
+}
+
+fn read_file_tail(path: &std::path::Path, max_bytes: usize) -> Option<Vec<u8>> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() > max_bytes {
+        // Align to a line boundary so the tail stays valid JSONL.
+        let mut start = data.len() - max_bytes;
+        while start < data.len() && data[start] != b'\n' {
+            start += 1;
+        }
+        Some(data[start.min(data.len())..].to_vec())
+    } else {
+        Some(data)
+    }
+}
+
+async fn collect_session_snapshot(config_path: Option<&PathBuf>) -> Option<serde_json::Value> {
+    let cfg = coworker_core::config::Config::load(config_path?).ok()?;
+    let store = coworker_core::store::open_store(&cfg).ok()?;
+    let sessions = store.list_chat_sessions(20).await.ok()?;
+    let rows: Vec<serde_json::Value> = sessions
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "id": s.id,
+                "created_at": s.created_at,
+                // Truncated — the bundle may be shared for support.
+                "title": s.title.chars().take(80).collect::<String>(),
+                "repo_scope": s.repo_scope,
+            })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "storage_backend": format!("{:?}", cfg.storage.backend),
+        "session_count": rows.len(),
+        "sessions": rows,
+    }))
 }
 
 fn resolve_config_path(config_override: Option<&PathBuf>) -> Option<PathBuf> {
