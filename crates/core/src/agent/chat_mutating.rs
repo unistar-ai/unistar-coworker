@@ -23,9 +23,10 @@ use crate::store::{Approval, ApprovalKind, ApprovalStatus, Store};
 
 use crate::agent::chat_loop::{
     append_tool_result_message, emit_approval_tool_done, emit_context_snapshot, emit_progress,
-    persist_native_assistant_tool_call_step, record_session_file_edit, sanitize_repo_string,
+    persist_native_assistant_tool_call_step, record_session_file_edit,
     store_update_session_runtime, ChatProgress, PreparedToolCall, ToolCallSummary,
 };
+use crate::agent::chat_tool_args::sanitize_repo_string;
 
 pub(crate) enum MutatingToolOutcome {
     Continue,

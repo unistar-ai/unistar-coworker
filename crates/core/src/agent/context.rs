@@ -1701,6 +1701,10 @@ pub async fn trim_llm_messages_with_llm(
     compaction: CompactionStrategy,
     cancel: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) {
+    // Prune-first: locally shrink big tool outputs in the collapsible region
+    // before paying for an LLM summary pass — frequently enough on its own,
+    // and it shrinks the summarizer input when a summary is still needed.
+    prune_tool_outputs_before_summary(messages, token_budget, compaction);
     if compress_with_llm && estimate_messages_tokens(messages) > token_budget {
         if let Err(e) = try_collapse_old_messages_with_llm(
             messages,
@@ -1717,6 +1721,23 @@ pub async fn trim_llm_messages_with_llm(
     }
     if estimate_messages_tokens(messages) > token_budget {
         trim_llm_messages(messages, token_budget, compaction);
+    }
+}
+
+/// Locally cap tool results outside the protected tail until under budget.
+fn prune_tool_outputs_before_summary(
+    messages: &mut [LlmTurnMessage],
+    token_budget: u32,
+    compaction: CompactionStrategy,
+) {
+    const TAIL_PROTECT: usize = 8;
+    let mut pass = 0;
+    while estimate_messages_tokens(messages) > token_budget && pass < 64 {
+        pass += 1;
+        let end = messages.len().saturating_sub(TAIL_PROTECT);
+        if end <= 1 || !compress_oldest_tool_in_slice(messages, 1, end, compaction) {
+            break;
+        }
     }
 }
 
@@ -2892,6 +2913,46 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
         assert!(after < before);
         // Eight tail tool rows stay large by design; budget must allow that protected tail.
         assert!(after <= 7_200);
+    }
+
+    #[test]
+    fn prune_first_shrinks_old_tool_outputs_under_budget() {
+        let mut msgs = vec![LlmTurnMessage::new("system", "sys")];
+        for _ in 0..12 {
+            msgs.push(LlmTurnMessage::new(
+                "user",
+                format!("tool_result(pr_list_open):\n{}", "y".repeat(9000)),
+            ));
+        }
+        let before = estimate_messages_tokens(&msgs);
+        // Budget fits once the 4 non-tail tool rows are capped; no LLM needed.
+        prune_tool_outputs_before_summary(&mut msgs, 23_000, CompactionStrategy::Ops);
+        let after = estimate_messages_tokens(&msgs);
+        assert!(
+            before > 23_000 && after <= 23_000,
+            "before={before} after={after}"
+        );
+        assert!(
+            msgs[1].content.len() < 9_000,
+            "oldest tool output should be locally capped, got {} chars",
+            msgs[1].content.len()
+        );
+        // Protected tail rows stay intact for continuity.
+        assert!(msgs.last().is_some_and(|m| m.content.len() >= 9_000));
+    }
+
+    #[test]
+    fn prune_first_stops_when_no_tool_rows_left() {
+        let mut msgs = vec![LlmTurnMessage::new("system", "sys")];
+        for i in 0..12 {
+            msgs.push(LlmTurnMessage::new(
+                "user",
+                format!("plain user turn {i} {}", "z".repeat(500)),
+            ));
+        }
+        // No tool results to prune — must terminate without reaching budget.
+        prune_tool_outputs_before_summary(&mut msgs, 100, CompactionStrategy::Code);
+        assert!(msgs.len() == 13, "prune must not drop plain messages");
     }
 
     #[test]

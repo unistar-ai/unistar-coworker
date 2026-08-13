@@ -111,7 +111,7 @@ mod tests {
     fn estimate_prompt_tokens_scales_with_chars() {
         let msgs = serde_json::json!([{ "role": "user", "content": "x".repeat(400) }]);
         let est = estimate_prompt_tokens(&msgs);
-        assert!(est >= 100 && est <= 140, "est={est}");
+        assert!((100..=140).contains(&est), "est={est}");
     }
 
     #[test]

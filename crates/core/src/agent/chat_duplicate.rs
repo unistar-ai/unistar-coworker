@@ -10,10 +10,11 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::agent::chat_loop::{
-    append_message, append_tool_result_message, canonical_tool_args, emit_progress,
-    format_tool_args_short, push_native_assistant_tool_calls, ChatProgress, PreparedToolCall,
-    ToolCallSummary, ToolExecRecord, ToolRoundState,
+    append_message, append_tool_result_message, emit_progress, format_tool_args_short,
+    push_native_assistant_tool_calls, ChatProgress, PreparedToolCall, ToolCallSummary,
+    ToolExecRecord, ToolRoundState,
 };
+use crate::agent::chat_tool_args::canonical_tool_args;
 use crate::agent::context::{format_tool_context_message, harness_nudge_base};
 use crate::agent::tool_catalog;
 use crate::app::AppEvent;
@@ -664,7 +665,7 @@ mod tests {
 
     #[test]
     fn failed_tool_output_allows_identical_retry() {
-        use crate::agent::chat_loop::tool_call_fingerprint;
+        use crate::agent::chat_tool_args::tool_call_fingerprint;
         use std::collections::HashMap;
         let fp = tool_call_fingerprint("pr_list_open", &json!({"repo": "acme/widget"}));
         let mut records = HashMap::new();
