@@ -35,6 +35,13 @@ impl McpClient {
         matches!(self, Self::Stdio(_))
     }
 
+    pub fn last_stderr(&self) -> Option<String> {
+        match self {
+            Self::Stdio(client) => client.last_stderr(),
+            Self::Http(_) => None,
+        }
+    }
+
     pub async fn list_tools(&mut self, cancel: McpCancel) -> Result<Vec<McpToolDescriptor>> {
         match self {
             Self::Stdio(client) => client.list_tools(cancel).await,
@@ -63,6 +70,23 @@ impl McpClient {
         }
     }
 
+    pub async fn call_tool_shared(
+        &self,
+        name: &str,
+        arguments: Value,
+        timeout_secs: u64,
+        cancel: McpCancel,
+    ) -> Result<String> {
+        match self {
+            Self::Stdio(_) => unreachable!("call_tool_shared is only for HTTP clients"),
+            Self::Http(client) => {
+                client
+                    .call_tool(name, arguments, timeout_secs, cancel)
+                    .await
+            }
+        }
+    }
+
     pub async fn read_resource(
         &mut self,
         uri: &str,
@@ -71,6 +95,18 @@ impl McpClient {
     ) -> Result<String> {
         match self {
             Self::Stdio(client) => client.read_resource(uri, timeout_secs, cancel).await,
+            Self::Http(client) => client.read_resource(uri, timeout_secs, cancel).await,
+        }
+    }
+
+    pub async fn read_resource_shared(
+        &self,
+        uri: &str,
+        timeout_secs: u64,
+        cancel: McpCancel,
+    ) -> Result<String> {
+        match self {
+            Self::Stdio(_) => unreachable!("read_resource_shared is only for HTTP clients"),
             Self::Http(client) => client.read_resource(uri, timeout_secs, cancel).await,
         }
     }

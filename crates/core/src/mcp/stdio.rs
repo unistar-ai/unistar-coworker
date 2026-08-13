@@ -1,7 +1,9 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
@@ -13,9 +15,12 @@ use crate::mcp::rpc::{
     format_resource_result, format_tool_result, parse_tool_descriptor, PROTOCOL_VERSION,
 };
 
+const STDERR_RING_CAP: usize = 16 * 1024;
+
 pub struct StdioMcpClient {
     child: Child,
     transport: JsonRpcTransport,
+    stderr_ring: Arc<Mutex<VecDeque<u8>>>,
 }
 
 struct JsonRpcTransport {
@@ -37,7 +42,7 @@ impl StdioMcpClient {
         cmd.envs(&server.env);
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
-        cmd.stderr(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::piped());
         cmd.kill_on_drop(true);
 
         let mut child = cmd.spawn().map_err(|e| {
@@ -52,6 +57,17 @@ impl StdioMcpClient {
         let stdout = child.stdout.take().ok_or_else(|| {
             CoworkerError::Other(anyhow::anyhow!("mcp {:?}: no stdout", server.id))
         })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            CoworkerError::Other(anyhow::anyhow!("mcp {:?}: no stderr", server.id))
+        })?;
+
+        let stderr_ring = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_CAP)));
+        {
+            let ring = Arc::clone(&stderr_ring);
+            tokio::spawn(async move {
+                drain_stderr_to_ring(stderr, ring).await;
+            });
+        }
 
         let mut client = Self {
             child,
@@ -60,6 +76,7 @@ impl StdioMcpClient {
                 reader: BufReader::new(stdout),
                 next_id: 0,
             },
+            stderr_ring,
         };
 
         let init_timeout = Duration::from_secs(timeout_secs.max(1));
@@ -72,6 +89,23 @@ impl StdioMcpClient {
                 ))
             })??;
         Ok(client)
+    }
+
+    /// Tail of recent stderr (for doctor / error detail).
+    pub fn last_stderr(&self) -> Option<String> {
+        let Ok(ring) = self.stderr_ring.lock() else {
+            return None;
+        };
+        if ring.is_empty() {
+            return None;
+        }
+        let bytes: Vec<u8> = ring.iter().copied().collect();
+        let text = String::from_utf8_lossy(&bytes).trim().to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
     }
 
     /// Kill the stdio child and invalidate the transport (chat cancel / drop).
@@ -178,6 +212,29 @@ impl StdioMcpClient {
     }
 }
 
+async fn drain_stderr_to_ring(
+    mut stderr: tokio::process::ChildStderr,
+    ring: Arc<Mutex<VecDeque<u8>>>,
+) {
+    let mut buf = [0u8; 1024];
+    loop {
+        match stderr.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Ok(mut guard) = ring.lock() {
+                    for &b in &buf[..n] {
+                        if guard.len() >= STDERR_RING_CAP {
+                            guard.pop_front();
+                        }
+                        guard.push_back(b);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 impl JsonRpcTransport {
     async fn request(&mut self, method: &str, params: Value, cancel: &McpCancel) -> Result<Value> {
         self.next_id += 1;
@@ -193,6 +250,13 @@ impl JsonRpcTransport {
             tokio::select! {
                 biased;
                 _ = wait_until_cancelled(cancel) => {
+                    // Best-effort cancel notification before killing the child.
+                    let _ = self
+                        .notify(
+                            "notifications/cancelled",
+                            json!({ "requestId": id }),
+                        )
+                        .await;
                     return Err(cancelled_error());
                 }
                 line = self.read_line() => {
@@ -238,17 +302,24 @@ impl JsonRpcTransport {
     }
 
     async fn read_line(&mut self) -> Result<String> {
-        let mut line = String::new();
-        self.reader
-            .read_line(&mut line)
-            .await
-            .map_err(|e| CoworkerError::Other(anyhow::anyhow!("mcp read failed: {e}")))?;
-        if line.trim().is_empty() {
-            return Err(CoworkerError::Other(anyhow::anyhow!(
-                "mcp server closed stdout"
-            )));
+        loop {
+            let mut line = String::new();
+            let n = self
+                .reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| CoworkerError::Other(anyhow::anyhow!("mcp read failed: {e}")))?;
+            if n == 0 {
+                return Err(CoworkerError::Other(anyhow::anyhow!(
+                    "mcp server closed stdout"
+                )));
+            }
+            // Empty lines (whitespace-only) are not disconnects — keep reading.
+            if line.trim().is_empty() {
+                continue;
+            }
+            return Ok(line);
         }
-        Ok(line)
     }
 }
 
@@ -264,10 +335,11 @@ mod tests {
         cmd.arg("120");
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::null());
+        cmd.stderr(Stdio::piped());
         let mut child = cmd.spawn().expect("spawn sleep");
         let stdin = child.stdin.take().expect("stdin");
         let stdout = child.stdout.take().expect("stdout");
+        let _stderr = child.stderr.take().expect("stderr");
         let mut client = StdioMcpClient {
             child,
             transport: JsonRpcTransport {
@@ -275,10 +347,45 @@ mod tests {
                 reader: BufReader::new(stdout),
                 next_id: 0,
             },
+            stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
         };
         client.abort_in_flight();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let status = client.child.wait().await.expect("wait");
         assert!(!status.success());
+    }
+
+    #[tokio::test]
+    async fn read_line_skips_blank_lines() {
+        use tokio::io::duplex;
+
+        let (mut w, r) = duplex(256);
+        let mut reader = BufReader::new(r);
+        tokio::spawn(async move {
+            w.write_all(b"\n\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n")
+                .await
+                .unwrap();
+        });
+        let line = read_nonempty_line(&mut reader).await.expect("line");
+        assert!(line.contains("\"id\":1"));
+    }
+
+    async fn read_nonempty_line<R: tokio::io::AsyncBufRead + Unpin>(
+        reader: &mut R,
+    ) -> Result<String> {
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| CoworkerError::Other(anyhow::anyhow!("read: {e}")))?;
+            if n == 0 {
+                return Err(CoworkerError::Other(anyhow::anyhow!("eof")));
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            return Ok(line);
+        }
     }
 }

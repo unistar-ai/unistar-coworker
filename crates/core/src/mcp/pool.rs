@@ -3,13 +3,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::config::{McpConfig, McpMutatingPolicy, McpServerConfig, McpStartup};
 use crate::error::{CoworkerError, Result};
 use crate::mcp::cancel::{is_cancelled_error, McpCancel};
 use crate::mcp::cap::truncate_tool_output;
 use crate::mcp::client::McpClient;
+use crate::mcp::http::is_session_expired_error;
 use crate::mcp::registry::{GlobalToolEntry, GlobalToolRegistry, McpToolDescriptor};
 
 #[derive(Debug, Clone)]
@@ -21,10 +22,17 @@ pub struct McpServerStatus {
     pub last_rpc_ms: Option<u128>,
     /// Expose prefix for UI source labels (`slack_` → tool `slack_post_message`).
     pub prefix: String,
+    /// Recent stdio stderr tail (when available).
+    pub last_stderr: Option<String>,
+}
+
+enum SessionClient {
+    Stdio(Arc<Mutex<McpClient>>),
+    Http(Arc<McpClient>),
 }
 
 struct ConnectedServer {
-    client: McpClient,
+    client: SessionClient,
     tools: Vec<McpToolDescriptor>,
 }
 
@@ -115,6 +123,19 @@ impl McpPool {
             if startup == McpStartup::Eager {
                 let _ = self.ensure_connected(&server.id).await;
             }
+        }
+    }
+
+    /// Connect every enabled server regardless of `startup` mode. Used by
+    /// `doctor` so an on-demand/lazy server isn't falsely reported as offline
+    /// just because it hasn't been touched this session.
+    pub async fn connect_all_for_check(&self) {
+        let servers = self.read_servers().clone();
+        for server in servers {
+            if !server.enabled {
+                continue;
+            }
+            let _ = self.ensure_connected(&server.id).await;
         }
     }
 
@@ -227,17 +248,33 @@ impl McpPool {
             .read()
             .await
             .get(&entry.server_id)
-            .is_some_and(|s| s.client.is_stdio());
-        let result = {
-            let mut sessions = self.sessions.write().await;
-            let session = sessions.get_mut(&entry.server_id).ok_or_else(|| {
-                CoworkerError::Other(anyhow::anyhow!("mcp session {:?} missing", entry.server_id))
-            })?;
-            session
-                .client
-                .call_tool(&entry.remote_name, args, timeout_secs, cancel.clone())
-                .await
-        };
+            .is_some_and(|s| matches!(s.client, SessionClient::Stdio(_)));
+        let mut result = self
+            .invoke_call_tool(
+                &entry.server_id,
+                &entry.remote_name,
+                args.clone(),
+                timeout_secs,
+                cancel.clone(),
+            )
+            .await;
+        if matches!(&result, Err(e) if is_session_expired_error(e)) {
+            tracing::warn!(
+                "mcp session expired for {}; reconnecting once",
+                entry.server_id
+            );
+            self.disconnect_server(&entry.server_id).await;
+            self.ensure_connected(&entry.server_id).await?;
+            result = self
+                .invoke_call_tool(
+                    &entry.server_id,
+                    &entry.remote_name,
+                    args,
+                    timeout_secs,
+                    cancel.clone(),
+                )
+                .await;
+        }
         let elapsed = started.elapsed().as_millis();
         match result {
             Ok(text) => {
@@ -264,6 +301,7 @@ impl McpPool {
                     }
                     return Err(e);
                 }
+                self.capture_stderr_into_status(&entry.server_id).await;
                 tracing::warn!(
                     "mcp.rpc server={} tool={} ms={elapsed} err={e}",
                     entry.server_id,
@@ -271,6 +309,36 @@ impl McpPool {
                 );
                 self.set_rpc_ok(&entry.server_id, elapsed).await;
                 Err(mcp_tool_rpc_error(global_name, &e))
+            }
+        }
+    }
+
+    async fn invoke_call_tool(
+        &self,
+        server_id: &str,
+        remote_name: &str,
+        args: Value,
+        timeout_secs: u64,
+        cancel: McpCancel,
+    ) -> Result<String> {
+        let client = {
+            let sessions = self.sessions.read().await;
+            let session = sessions.get(server_id).ok_or_else(|| {
+                CoworkerError::Other(anyhow::anyhow!("mcp session {server_id:?} missing"))
+            })?;
+            session.client.clone_handle()
+        };
+        match client {
+            SessionClient::Stdio(mutex) => {
+                let mut client = mutex.lock().await;
+                client
+                    .call_tool(remote_name, args, timeout_secs, cancel)
+                    .await
+            }
+            SessionClient::Http(client) => {
+                client
+                    .call_tool_shared(remote_name, args, timeout_secs, cancel)
+                    .await
             }
         }
     }
@@ -291,17 +359,18 @@ impl McpPool {
             .read()
             .await
             .get(server_id)
-            .is_some_and(|s| s.client.is_stdio());
-        let result = {
-            let mut sessions = self.sessions.write().await;
-            let session = sessions.get_mut(server_id).ok_or_else(|| {
-                CoworkerError::Other(anyhow::anyhow!("mcp session {server_id:?} missing"))
-            })?;
-            session
-                .client
-                .read_resource(resource_uri, timeout_secs, cancel.clone())
-                .await
-        };
+            .is_some_and(|s| matches!(s.client, SessionClient::Stdio(_)));
+        let mut result = self
+            .invoke_read_resource(server_id, resource_uri, timeout_secs, cancel.clone())
+            .await;
+        if matches!(&result, Err(e) if is_session_expired_error(e)) {
+            tracing::warn!("mcp session expired for {server_id}; reconnecting once");
+            self.disconnect_server(server_id).await;
+            self.ensure_connected(server_id).await?;
+            result = self
+                .invoke_read_resource(server_id, resource_uri, timeout_secs, cancel.clone())
+                .await;
+        }
         let elapsed = started.elapsed().as_millis();
         match result {
             Ok(text) => {
@@ -322,6 +391,7 @@ impl McpPool {
                     }
                     return Err(e);
                 }
+                self.capture_stderr_into_status(server_id).await;
                 tracing::warn!(
                     "mcp.rpc server={server_id} tool=resources/read ms={elapsed} err={e}"
                 );
@@ -330,6 +400,35 @@ impl McpPool {
                     &format!("mcp+{server_id}://{resource_uri}"),
                     &e,
                 ))
+            }
+        }
+    }
+
+    async fn invoke_read_resource(
+        &self,
+        server_id: &str,
+        resource_uri: &str,
+        timeout_secs: u64,
+        cancel: McpCancel,
+    ) -> Result<String> {
+        let client = {
+            let sessions = self.sessions.read().await;
+            let session = sessions.get(server_id).ok_or_else(|| {
+                CoworkerError::Other(anyhow::anyhow!("mcp session {server_id:?} missing"))
+            })?;
+            session.client.clone_handle()
+        };
+        match client {
+            SessionClient::Stdio(mutex) => {
+                let mut client = mutex.lock().await;
+                client
+                    .read_resource(resource_uri, timeout_secs, cancel)
+                    .await
+            }
+            SessionClient::Http(client) => {
+                client
+                    .read_resource_shared(resource_uri, timeout_secs, cancel)
+                    .await
             }
         }
     }
@@ -414,7 +513,7 @@ impl McpPool {
     }
 
     async fn disconnect_server(&self, server_id: &str) {
-        if let Some(mut session) = self.sessions.write().await.remove(server_id) {
+        if let Some(session) = self.sessions.write().await.remove(server_id) {
             session.client.abort_in_flight();
         }
         self.registry.write().await.remove_server(server_id);
@@ -445,10 +544,18 @@ impl McpPool {
                     .entries()
                     .filter(|e| e.server_id == server.id)
                     .count() as u32;
-                self.sessions
-                    .write()
-                    .await
-                    .insert(server.id.clone(), ConnectedServer { client, tools });
+                let session_client = if client.is_stdio() {
+                    SessionClient::Stdio(Arc::new(Mutex::new(client)))
+                } else {
+                    SessionClient::Http(Arc::new(client))
+                };
+                self.sessions.write().await.insert(
+                    server.id.clone(),
+                    ConnectedServer {
+                        client: session_client,
+                        tools,
+                    },
+                );
                 self.set_connected(&server.id, tool_count, started.elapsed().as_millis())
                     .await;
                 tracing::info!(
@@ -483,11 +590,63 @@ impl McpPool {
     }
 
     async fn set_error(&self, id: &str, message: &str) {
+        let stderr = self.stderr_tail_for(id).await;
         let mut status = self.status.write().await;
         if let Some(s) = status.get_mut(id) {
             s.connected = false;
             s.tool_count = 0;
             s.last_error = Some(message.to_string());
+            if stderr.is_some() {
+                s.last_stderr = stderr;
+            }
+        }
+    }
+
+    async fn stderr_tail_for(&self, id: &str) -> Option<String> {
+        self.sessions
+            .read()
+            .await
+            .get(id)
+            .and_then(|s| s.client.last_stderr())
+    }
+
+    async fn capture_stderr_into_status(&self, id: &str) {
+        let Some(stderr) = self.stderr_tail_for(id).await else {
+            return;
+        };
+        let mut status = self.status.write().await;
+        if let Some(s) = status.get_mut(id) {
+            s.last_stderr = Some(stderr);
+        }
+    }
+}
+
+impl SessionClient {
+    fn clone_handle(&self) -> SessionClient {
+        match self {
+            Self::Stdio(mutex) => Self::Stdio(Arc::clone(mutex)),
+            Self::Http(client) => Self::Http(Arc::clone(client)),
+        }
+    }
+
+    fn abort_in_flight(&self) {
+        match self {
+            Self::Stdio(mutex) => {
+                if let Ok(mut client) = mutex.try_lock() {
+                    client.abort_in_flight();
+                }
+            }
+            Self::Http(_) => {}
+        }
+    }
+
+    fn last_stderr(&self) -> Option<String> {
+        match self {
+            Self::Stdio(mutex) => mutex
+                .try_lock()
+                .ok()
+                .and_then(|client| client.last_stderr()),
+            Self::Http(client) => client.last_stderr(),
         }
     }
 }
@@ -525,6 +684,7 @@ fn initial_status_map(servers: &[McpServerConfig]) -> HashMap<String, McpServerS
                     last_error: None,
                     last_rpc_ms: None,
                     prefix: expose_prefix(s),
+                    last_stderr: None,
                 },
             )
         })
@@ -594,23 +754,31 @@ mod tests {
 
     #[tokio::test]
     async fn parallel_readonly_mcp_tools() {
-        let call_count = Arc::new(Mutex::new(0u32));
-        let counter = Arc::clone(&call_count);
+        let concurrent = Arc::new(Mutex::new(0u32));
+        let peak = Arc::new(Mutex::new(0u32));
         let app = Router::new().route(
             "/mcp",
             post({
-                let counter = Arc::clone(&counter);
+                let concurrent = Arc::clone(&concurrent);
+                let peak = Arc::clone(&peak);
                 move |Json(body): Json<Value>| {
-                    let counter = Arc::clone(&counter);
+                    let concurrent = Arc::clone(&concurrent);
+                    let peak = Arc::clone(&peak);
                     async move {
                         let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
                         let id = body.get("id").cloned();
                         if method == "tools/call" {
-                            let mut n = counter.lock().await;
-                            *n += 1;
-                            let current = *n;
-                            drop(n);
+                            let mut active = concurrent.lock().await;
+                            *active += 1;
+                            let mut max = peak.lock().await;
+                            if *active > *max {
+                                *max = *active;
+                            }
+                            drop(max);
+                            drop(active);
                             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                            let mut active = concurrent.lock().await;
+                            *active -= 1;
                             return (
                                 StatusCode::OK,
                                 [(header::CONTENT_TYPE, "application/json")],
@@ -618,7 +786,7 @@ mod tests {
                                     "jsonrpc": "2.0",
                                     "id": id,
                                     "result": {
-                                        "content": [{ "type": "text", "text": format!("ok-{current}") }],
+                                        "content": [{ "type": "text", "text": "ok" }],
                                         "isError": false
                                     }
                                 })),
@@ -691,9 +859,13 @@ mod tests {
             pool.call_global_tool("mock_ping", json!({}), None),
             pool.call_global_tool("mock_slow", json!({}), None)
         );
-        assert!(a.unwrap().contains("ok-"));
-        assert!(b.unwrap().contains("ok-"));
-        assert!(*call_count.lock().await >= 2);
+        assert!(a.unwrap().contains("ok"));
+        assert!(b.unwrap().contains("ok"));
+        assert!(
+            *peak.lock().await >= 2,
+            "HTTP readonly tools should overlap concurrently, peak was {}",
+            *peak.lock().await
+        );
     }
 
     #[tokio::test]

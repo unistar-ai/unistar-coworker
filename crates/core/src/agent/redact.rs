@@ -32,7 +32,7 @@ const SENSITIVE_KEYS: &[&str] = &[
     "credential",
 ];
 
-fn is_sensitive_key(key: &str) -> bool {
+pub fn is_sensitive_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     SENSITIVE_KEYS
         .iter()

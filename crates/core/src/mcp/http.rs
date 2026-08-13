@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::config::McpServerConfig;
@@ -15,6 +17,16 @@ use crate::mcp::rpc::{
     parse_tool_descriptor, PROTOCOL_VERSION,
 };
 
+pub const MCP_SESSION_EXPIRED: &str = "mcp session expired";
+
+pub fn session_expired_error() -> CoworkerError {
+    CoworkerError::Other(anyhow::anyhow!(MCP_SESSION_EXPIRED))
+}
+
+pub fn is_session_expired_error(err: &CoworkerError) -> bool {
+    err.to_string().contains(MCP_SESSION_EXPIRED)
+}
+
 const MCP_SESSION_ID: &str = "mcp-session-id";
 const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
 
@@ -22,9 +34,9 @@ pub struct HttpMcpClient {
     http: Client,
     url: String,
     extra_headers: HashMap<String, String>,
-    session_id: Option<String>,
-    protocol_version: String,
-    next_id: u64,
+    session_id: Mutex<Option<String>>,
+    protocol_version: Mutex<String>,
+    next_id: AtomicU64,
 }
 
 impl HttpMcpClient {
@@ -40,13 +52,13 @@ impl HttpMcpClient {
             .build()
             .map_err(|e| CoworkerError::Other(anyhow::anyhow!("mcp http client: {e}")))?;
 
-        let mut client = Self {
+        let client = Self {
             http,
             url: url.to_string(),
             extra_headers: server.headers.clone(),
-            session_id: None,
-            protocol_version: PROTOCOL_VERSION.to_string(),
-            next_id: 0,
+            session_id: Mutex::new(None),
+            protocol_version: Mutex::new(PROTOCOL_VERSION.to_string()),
+            next_id: AtomicU64::new(0),
         };
 
         let init_timeout = Duration::from_secs(timeout_secs.max(1));
@@ -61,7 +73,7 @@ impl HttpMcpClient {
         Ok(client)
     }
 
-    async fn initialize(&mut self, cancel: McpCancel) -> Result<()> {
+    async fn initialize(&self, cancel: McpCancel) -> Result<()> {
         let params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
@@ -72,13 +84,13 @@ impl HttpMcpClient {
         });
         let result = self.request("initialize", params, &cancel).await?;
         if let Some(pv) = result.get("protocolVersion").and_then(|v| v.as_str()) {
-            self.protocol_version = pv.to_string();
+            *self.protocol_version.lock().await = pv.to_string();
         }
         self.notify("notifications/initialized", json!({})).await?;
         Ok(())
     }
 
-    pub async fn list_tools(&mut self, cancel: McpCancel) -> Result<Vec<McpToolDescriptor>> {
+    pub async fn list_tools(&self, cancel: McpCancel) -> Result<Vec<McpToolDescriptor>> {
         let result = self.request("tools/list", json!({}), &cancel).await?;
         let tools = result
             .get("tools")
@@ -92,7 +104,7 @@ impl HttpMcpClient {
     }
 
     pub async fn call_tool(
-        &mut self,
+        &self,
         name: &str,
         arguments: Value,
         timeout_secs: u64,
@@ -118,7 +130,7 @@ impl HttpMcpClient {
     }
 
     pub async fn read_resource(
-        &mut self,
+        &self,
         uri: &str,
         timeout_secs: u64,
         cancel: McpCancel,
@@ -138,22 +150,31 @@ impl HttpMcpClient {
         Ok(format_resource_result(&result))
     }
 
-    async fn request(&mut self, method: &str, params: Value, cancel: &McpCancel) -> Result<Value> {
-        self.next_id += 1;
-        let id = self.next_id;
+    /// Clear session and re-run initialize (after 404/410 session expiry).
+    #[allow(dead_code)] // pool uses full disconnect+reconnect; kept for direct HTTP recovery
+    pub async fn reinitialize(&self) -> Result<()> {
+        *self.session_id.lock().await = None;
+        self.initialize(None).await
+    }
+
+    async fn request(&self, method: &str, params: Value, cancel: &McpCancel) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let msg = json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
         });
-        let response = self.post(&msg, cancel).await?;
-        self.capture_session_id(&response);
+        let response = self.post(&msg, cancel, Some(id)).await?;
+        self.capture_session_id(&response).await;
         let status = response.status();
         if status == StatusCode::ACCEPTED {
             return Err(CoworkerError::Other(anyhow::anyhow!(
                 "mcp http unexpected 202 for request {method}"
             )));
+        }
+        if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
+            return Err(session_expired_error());
         }
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
@@ -164,17 +185,20 @@ impl HttpMcpClient {
         self.parse_response(response, id, cancel).await
     }
 
-    async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+    async fn notify(&self, method: &str, params: Value) -> Result<()> {
         let msg = json!({
             "jsonrpc": "2.0",
             "method": method,
             "params": params,
         });
-        let response = self.post(&msg, &None).await?;
-        self.capture_session_id(&response);
+        let response = self.post(&msg, &None, None).await?;
+        self.capture_session_id(&response).await;
         let status = response.status();
         if status.is_success() || status == StatusCode::ACCEPTED {
             return Ok(());
+        }
+        if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
+            return Err(session_expired_error());
         }
         let body = response.text().await.unwrap_or_default();
         Err(CoworkerError::Other(anyhow::anyhow!(
@@ -182,12 +206,17 @@ impl HttpMcpClient {
         )))
     }
 
-    async fn post(&self, msg: &Value, cancel: &McpCancel) -> Result<reqwest::Response> {
+    async fn post(
+        &self,
+        msg: &Value,
+        cancel: &McpCancel,
+        request_id: Option<u64>,
+    ) -> Result<reqwest::Response> {
         let url = self.url.clone();
         let http = self.http.clone();
         let extra_headers = self.extra_headers.clone();
-        let session_id = self.session_id.clone();
-        let protocol_version = self.protocol_version.clone();
+        let session_id = self.session_id.lock().await.clone();
+        let protocol_version = self.protocol_version.lock().await.clone();
         let body = msg.clone();
 
         let mut handle = tokio::spawn(async move {
@@ -209,6 +238,14 @@ impl HttpMcpClient {
         tokio::select! {
             biased;
             _ = wait_until_cancelled(cancel) => {
+                if let Some(id) = request_id {
+                    // Best-effort cancelled notification before aborting the HTTP request.
+                    let _ = timeout(
+                        Duration::from_millis(250),
+                        self.notify_cancelled(id),
+                    )
+                    .await;
+                }
                 handle.abort();
                 Err(cancelled_error())
             }
@@ -218,13 +255,38 @@ impl HttpMcpClient {
         }
     }
 
-    fn capture_session_id(&mut self, response: &reqwest::Response) {
+    async fn notify_cancelled(&self, request_id: u64) -> Result<()> {
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": request_id },
+        });
+        let session_id = self.session_id.lock().await.clone();
+        let protocol_version = self.protocol_version.lock().await.clone();
+        let mut req = self
+            .http
+            .post(&self.url)
+            .header(ACCEPT, "application/json, text/event-stream")
+            .header(CONTENT_TYPE, "application/json")
+            .header(MCP_PROTOCOL_VERSION, protocol_version)
+            .json(&msg);
+        if let Some(session_id) = session_id {
+            req = req.header(MCP_SESSION_ID, session_id);
+        }
+        for (key, value) in &self.extra_headers {
+            req = req.header(key, value);
+        }
+        let _ = req.send().await;
+        Ok(())
+    }
+
+    async fn capture_session_id(&self, response: &reqwest::Response) {
         if let Some(session_id) = response
             .headers()
             .get(MCP_SESSION_ID)
             .and_then(|v| v.to_str().ok())
         {
-            self.session_id = Some(session_id.to_string());
+            *self.session_id.lock().await = Some(session_id.to_string());
         }
     }
 
@@ -375,7 +437,7 @@ mod tests {
 
         let url = format!("http://{addr}/mcp");
         let server = test_http_server(&url);
-        let mut client = HttpMcpClient::connect(&server, 5).await.expect("connect");
+        let client = HttpMcpClient::connect(&server, 5).await.expect("connect");
         let tools = client.list_tools(None).await.expect("list");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].remote_name, "ping");

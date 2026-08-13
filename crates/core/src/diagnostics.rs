@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_yaml::Value;
 
-use crate::agent::redact::looks_like_secret;
+use crate::agent::redact::{is_sensitive_key, looks_like_secret};
 use crate::config::{is_unresolved_env_placeholder, Config, LlmConfig};
 use crate::store::open_store;
 
@@ -201,7 +201,7 @@ pub async fn run_checks_with_extras(
             });
         } else {
             let pool = crate::mcp::McpPool::new(cfg.mcp.clone());
-            pool.connect_eager().await;
+            pool.connect_all_for_check().await;
             for s in pool.status_snapshot().await {
                 if s.connected {
                     report.push_check(DoctorCheck {
@@ -216,10 +216,24 @@ pub async fn run_checks_with_extras(
                         .last_error
                         .clone()
                         .unwrap_or_else(|| "not connected".into());
+                    let detail = match s.last_stderr.as_deref() {
+                        Some(stderr) if !stderr.is_empty() => {
+                            let tail: String = stderr
+                                .chars()
+                                .rev()
+                                .take(400)
+                                .collect::<String>()
+                                .chars()
+                                .rev()
+                                .collect();
+                            format!("{}: {err}\nstderr: {tail}", s.id)
+                        }
+                        _ => format!("{}: {err}", s.id),
+                    };
                     report.push_check(DoctorCheck {
                         name: "mcp",
                         status: "fail",
-                        detail: format!("{}: {err}", s.id),
+                        detail,
                         latency_ms: s.last_rpc_ms,
                         hint: Some("verify mcp.servers[] command/URL in coworker.yaml".into()),
                     });
@@ -325,6 +339,52 @@ fn push_config_security_checks(report: &mut DoctorReport, cfg: &Config) {
                 latency_ms: None,
                 hint: Some(
                     "move the key to an environment variable and rotate the exposed credential"
+                        .into(),
+                ),
+            });
+        }
+    }
+
+    for server in &cfg.mcp.servers {
+        if !server.enabled {
+            continue;
+        }
+        push_mcp_secret_map_checks(report, &server.id, "env", &server.env);
+        push_mcp_secret_map_checks(report, &server.id, "headers", &server.headers);
+    }
+}
+
+fn push_mcp_secret_map_checks(
+    report: &mut DoctorReport,
+    server_id: &str,
+    kind: &str,
+    map: &std::collections::HashMap<String, String>,
+) {
+    for (key, value) in map {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let label = format!("mcp.{server_id}.{kind}.{key}");
+        if is_unresolved_env_placeholder(trimmed) {
+            report.push_check(DoctorCheck {
+                name: "secrets",
+                status: "warn",
+                detail: format!("{label} unresolved placeholder `{trimmed}`"),
+                latency_ms: None,
+                hint: Some(format!(
+                    "export {} or set the env var before serve",
+                    trimmed.trim_start_matches("${").trim_end_matches('}')
+                )),
+            });
+        } else if looks_like_secret(trimmed) || (is_sensitive_key(key) && trimmed.len() >= 8) {
+            report.push_check(DoctorCheck {
+                name: "secrets",
+                status: "fail",
+                detail: format!("{label} looks like a plaintext secret — use ${{ENV_VAR}} instead"),
+                latency_ms: None,
+                hint: Some(
+                    "move the value to an environment variable and rotate the exposed credential"
                         .into(),
                 ),
             });
@@ -471,7 +531,7 @@ pub fn yaml_has_legacy_repos_key(raw: &str) -> bool {
     })
 }
 
-/// Redact `api_key` fields in raw coworker.yaml for diagnostic bundles.
+/// Redact secret-bearing fields in raw coworker.yaml for diagnostic bundles.
 pub fn redact_coworker_yaml(raw: &str) -> String {
     let Ok(mut value) = serde_yaml::from_str::<Value>(raw) else {
         return raw.to_string();
@@ -483,10 +543,17 @@ pub fn redact_coworker_yaml(raw: &str) -> String {
 fn redact_yaml_secrets(value: &mut Value) {
     match value {
         Value::Mapping(map) => {
-            for (k, v) in map.iter_mut() {
-                let key = k.as_str().unwrap_or("");
-                if key == "api_key" {
-                    *v = Value::String("***redacted***".into());
+            // Collect keys first so we can decide whether to redact whole maps.
+            let keys: Vec<String> = map
+                .keys()
+                .filter_map(|k| k.as_str().map(str::to_string))
+                .collect();
+            for key in keys {
+                let Some(v) = map.get_mut(Value::String(key.clone())) else {
+                    continue;
+                };
+                if key == "api_key" || key == "env" || key == "headers" || is_sensitive_key(&key) {
+                    redact_secret_value(v);
                 } else {
                     redact_yaml_secrets(v);
                 }
@@ -495,6 +562,27 @@ fn redact_yaml_secrets(value: &mut Value) {
         Value::Sequence(seq) => {
             for item in seq {
                 redact_yaml_secrets(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_secret_value(value: &mut Value) {
+    match value {
+        Value::String(s) => {
+            if !s.trim().is_empty() {
+                *s = "***redacted***".into();
+            }
+        }
+        Value::Mapping(map) => {
+            for (_, v) in map.iter_mut() {
+                redact_secret_value(v);
+            }
+        }
+        Value::Sequence(seq) => {
+            for item in seq {
+                redact_secret_value(item);
             }
         }
         _ => {}
@@ -529,6 +617,26 @@ repos: [acme/widget]
         let out = redact_coworker_yaml(raw);
         assert!(out.contains("***redacted***"));
         assert!(!out.contains("sk-live-secret"));
+    }
+
+    #[test]
+    fn redact_coworker_yaml_masks_mcp_headers_and_env() {
+        let raw = r#"
+mcp:
+  servers:
+    - id: ops
+      enabled: true
+      transport: http
+      url: https://example.com/mcp
+      headers:
+        Authorization: "Bearer ghp_abcdefghijklmnopqrstuvwxyz012345"
+      env:
+        OPS_TOKEN: "sk-live-secret-token-value"
+"#;
+        let out = redact_coworker_yaml(raw);
+        assert!(out.contains("***redacted***"));
+        assert!(!out.contains("ghp_abcdefghijklmnopqrstuvwxyz012345"));
+        assert!(!out.contains("sk-live-secret-token-value"));
     }
 
     #[test]
