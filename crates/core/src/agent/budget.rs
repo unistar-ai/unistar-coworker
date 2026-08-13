@@ -11,9 +11,13 @@ impl TokenBudget {
     pub fn from_config(context_limit: u32) -> Self {
         // Output reserve tracks model max generation, not a full 10K block.
         let output_reserved = context_limit.saturating_div(12).max(4_096);
+        // System prompt (skills + store snapshot) reserves ~10% of the window.
+        // `system_budget()` returns exactly this value so trim decisions match
+        // the reservation instead of double-counting it.
+        let system_reserved = context_limit.saturating_div(10);
         Self {
             context_limit,
-            system_reserved: 4_096,
+            system_reserved,
             tools_reserved: 2_048,
             output_reserved,
         }
@@ -31,17 +35,10 @@ impl TokenBudget {
         self.input_budget() * 2 / 5
     }
 
-    /// Remaining headroom for the active user message + tool results this turn.
-    #[allow(dead_code)]
-    pub fn turn_budget(&self) -> u32 {
-        self.input_budget()
-            .saturating_sub(self.history_budget())
-            .saturating_sub(self.system_budget())
-    }
-
-    /// System prompt cap (skill + store snapshot) — 30% of input.
+    /// System prompt cap — identical to `system_reserved` so the budget the
+    /// window reserves for system content is also the cap the trims enforce.
     pub fn system_budget(&self) -> u32 {
-        self.input_budget() * 3 / 10
+        self.system_reserved
     }
 }
 
@@ -53,8 +50,19 @@ mod tests {
     fn input_budget_64k() {
         let b = TokenBudget::from_config(64_000);
         assert_eq!(b.output_reserved, 5_333);
-        assert_eq!(b.input_budget(), 52_523);
-        assert_eq!(b.history_budget(), 21_009);
-        assert_eq!(b.system_budget(), 15_756);
+        assert_eq!(b.system_reserved, 6_400);
+        assert_eq!(b.input_budget(), 50_219);
+        assert_eq!(b.history_budget(), 20_087);
+        // system budget must equal the reserved amount (no double counting).
+        assert_eq!(b.system_budget(), b.system_reserved);
+    }
+
+    #[test]
+    fn budget_never_underflows() {
+        let b = TokenBudget::from_config(4_096);
+        assert!(b.system_reserved >= 4_096 / 10);
+        assert!(b.output_reserved >= 4_096);
+        assert_eq!(b.input_budget(), 0);
+        assert_eq!(b.system_budget(), b.system_reserved);
     }
 }

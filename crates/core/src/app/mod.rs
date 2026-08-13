@@ -509,8 +509,11 @@ impl AppState {
                 if pending.line_index < self.chat_lines.len() {
                     let preview = crate::agent::context::truncate_chars(answer.trim(), 80);
                     let idx = pending.line_index;
-                    self.chat_lines[idx] = format!("  ✓ ask_user: {preview}");
-                    let body = crate::agent::ask_user_tool::format_user_answer_body(answer);
+                    self.chat_lines[idx] = format!("  ✓ ask_user answered: {preview}");
+                    let body = crate::agent::ask_user_tool::format_user_answer_body_with_question(
+                        &pending.question,
+                        answer,
+                    );
                     let output = format!("tool_result(ask_user):\n{body}");
                     self.record_chat_tool_output(idx, output);
                 }
@@ -1911,7 +1914,8 @@ repos: [acme/widget]
             "answer must not appear as a user turn"
         );
         assert!(
-            state.chat_lines[line_index].starts_with("  ✓ ask_user:"),
+            state.chat_lines[line_index].contains("ask_user answered:")
+                && state.chat_lines[line_index].contains("release/3.9"),
             "pending row should become completed ask_user tool: {}",
             state.chat_lines[line_index]
         );
@@ -1921,5 +1925,6 @@ repos: [acme/widget]
             .expect("tool output recorded");
         assert!(out.contains("User answered:"));
         assert!(out.contains("release/3.9"));
+        assert!(out.contains("Question: which branch?"));
     }
 }

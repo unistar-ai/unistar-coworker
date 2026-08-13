@@ -361,9 +361,9 @@ mod tests {
     #[test]
     fn default_chat_skill_paths_scans_skills_directory() {
         // The skills dir is scanned at runtime relative to the cargo test CWD
-        // (project root). Verify gh-cli, atlassian-cli, and known defaults are
-        // included — this guards against regressing back to a hardcoded list that
-        // silently dropped skills from the registry.
+        // (project root). Verify gh-cli, atlassian-cli, slack-cli, and known
+        // defaults are included — this guards against regressing back to a
+        // hardcoded list that silently dropped skills from the registry.
         let paths = default_chat_skill_paths();
         let names: Vec<String> = paths
             .iter()
@@ -388,6 +388,10 @@ mod tests {
         assert!(
             names.contains(&"atlassian-cli".to_string()),
             "missing atlassian-cli — dir scan must include it"
+        );
+        assert!(
+            names.contains(&"slack-cli".to_string()),
+            "missing slack-cli — dir scan must include it"
         );
         // Underscore-prefixed dirs are not skills — must be excluded if present.
         assert!(

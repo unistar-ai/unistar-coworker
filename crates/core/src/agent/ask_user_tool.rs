@@ -68,6 +68,17 @@ pub fn format_user_answer_body(answer: &str) -> String {
     format!("User answered:\n{}", answer.trim())
 }
 
+/// Like [`format_user_answer_body`], but keeps the original question in the
+/// transcript so UIs can show 问题 + 回答 after the pause resolves.
+pub fn format_user_answer_body_with_question(question: &str, answer: &str) -> String {
+    let q = question.trim();
+    let a = answer.trim();
+    if q.is_empty() {
+        return format_user_answer_body(a);
+    }
+    format!("Question: {q}\n\nUser answered:\n{a}")
+}
+
 /// Human-readable body stored while the turn is paused on `ask_user`.
 pub fn format_pending_question_body(request: &AskUserRequest) -> String {
     let mut body = format!("Awaiting user answer.\n\nQuestion: {}", request.question);

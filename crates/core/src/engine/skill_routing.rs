@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use crate::agent::chat_discovery;
 use crate::error::Result;
 
 use super::skill::{load_prompt, load_skills, SkillSpec};
@@ -186,7 +185,7 @@ fn score_from_intent_metadata(skill: &SkillSpec, lower: &str) -> i32 {
     let mut score = 0i32;
     for kw in &skill.intent_keywords {
         let kw = kw.trim().to_ascii_lowercase();
-        if !kw.is_empty() && lower.contains(&kw) {
+        if !kw.is_empty() && match_keyword(lower, &kw) {
             score += INTENT_KEYWORD_SCORE;
         }
     }
@@ -199,9 +198,9 @@ fn score_from_intent_metadata(skill: &SkillSpec, lower: &str) -> i32 {
     for bonus in &skill.intent_bonus_keywords {
         let bonus = bonus.trim().to_ascii_lowercase();
         if bonus == "#" {
-            if lower.contains('#')
-                || chat_discovery::extract_pr_number_for_autofill(lower).is_some()
-            {
+            // `#` alone is far too noisy (`#include`, `#[cfg(...)]`); only
+            // count it when it reads as a PR/issue reference (e.g. `#123`).
+            if issue_number_like(lower) {
                 score += INTENT_BONUS_SCORE;
             }
         } else if !bonus.is_empty() && lower.contains(&bonus) {
@@ -215,7 +214,7 @@ fn score_from_intent_metadata(skill: &SkillSpec, lower: &str) -> i32 {
     };
     for pk in &skill.intent_penalty_keywords {
         let pk = pk.trim().to_ascii_lowercase();
-        if !pk.is_empty() && lower.contains(&pk) {
+        if !pk.is_empty() && match_keyword(lower, &pk) {
             score = score.saturating_sub(penalty);
         }
     }
@@ -226,6 +225,43 @@ fn score_from_intent_metadata(skill: &SkillSpec, lower: &str) -> i32 {
         }
     }
     score
+}
+
+/// A single token (no internal whitespace) must match on word boundaries so a
+/// short keyword like `gh` doesn't fire inside `though/through/rough`. Multiword
+/// keywords/phrases are precise enough for substring matching.
+fn match_keyword(text: &str, kw: &str) -> bool {
+    if kw.is_empty() {
+        return false;
+    }
+    if kw.contains(char::is_whitespace) {
+        return text.contains(kw);
+    }
+    let mut start = 0usize;
+    while let Some(rel) = text[start..].find(kw) {
+        let i = start + rel;
+        let before_ok = i == 0 || !text[..i].chars().next_back().is_some_and(is_word_char);
+        let end = i + kw.len();
+        let after_ok = end >= text.len() || !text[end..].chars().next().is_some_and(is_word_char);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = i + kw.len();
+        if start >= text.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// True when text contains a `#` immediately followed by digits (PR/issue ref).
+fn issue_number_like(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (0..bytes.len().saturating_sub(1)).any(|i| bytes[i] == b'#' && bytes[i + 1].is_ascii_digit())
 }
 
 fn generic_intent_score(lower: &str) -> i32 {
@@ -284,6 +320,30 @@ for auth checks (`acli jira auth status`), `--json`, and non-interactive flags."
     None
 }
 
+/// Harness nudge when the model runs `slack` via `bash_run` without loading **slack-cli**.
+pub fn nudge_if_slack_bash_without_slack_cli_skill(
+    bash_commands: impl IntoIterator<Item = impl AsRef<str>>,
+    loaded_skills: &HashSet<String>,
+) -> Option<String> {
+    if loaded_skills
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case("slack-cli"))
+    {
+        return None;
+    }
+    for cmd in bash_commands {
+        if bash_command_uses_slack(cmd.as_ref()) {
+            return Some(
+                "This turn uses the Slack CLI (`slack`) via **bash_run**, but **slack-cli** is not \
+loaded. Call **skill_load** with `name: \"slack-cli\"` first. Follow slack-cli for auth \
+(`slack auth list` / `api auth.test`), Web API tokens, and non-interactive flags."
+                    .into(),
+            );
+        }
+    }
+    None
+}
+
 fn bash_command_uses_cli_token(command: &str, bin: &str) -> bool {
     let trimmed = command.trim();
     if trimmed.is_empty() {
@@ -321,6 +381,10 @@ fn bash_command_uses_gh_cli(command: &str) -> bool {
 
 fn bash_command_uses_acli(command: &str) -> bool {
     bash_command_uses_cli_token(command, "acli")
+}
+
+fn bash_command_uses_slack(command: &str) -> bool {
+    bash_command_uses_cli_token(command, "slack")
 }
 
 #[cfg(test)]
@@ -464,6 +528,97 @@ mod tests {
     }
 
     #[test]
+    fn short_intent_keyword_requires_word_boundary() {
+        // `gh` must not fire inside larger English words, or C++/Rust tokens.
+        let reg = SkillRegistry::from_skills(vec![SkillSpec {
+            name: "gh-cli".into(),
+            description: "gh cli".into(),
+            body: String::new(),
+            argument_hint: String::new(),
+            skill_refs: vec![],
+            tool_refs: vec![],
+            always_load: false,
+            intent_keywords: vec!["gh".into()],
+            intent_phrases: vec![],
+            intent_bonus_keywords: vec![],
+            intent_penalty_keywords: vec![],
+            intent_penalty_phrases: vec![],
+            intent_penalty: 0,
+        }]);
+
+        for false_positive in [
+            "though I checked the log",
+            "through the codebase",
+            "rough estimate",
+            "use #include <vector>",
+        ] {
+            let picked = reg.select_for_message_by_intent(false_positive);
+            assert!(
+                picked.iter().all(|s| s.name != "gh-cli"),
+                "'{false_positive}' must not trigger gh-cli"
+            );
+        }
+
+        // Standalone `gh` still routes.
+        let picked = reg.select_for_message_by_intent("gh pr list");
+        assert!(picked.iter().any(|s| s.name == "gh-cli"));
+    }
+
+    #[test]
+    fn hash_bonus_only_counts_issue_references() {
+        // `#` bonus must not fire for `#include` / `#[cfg]` / `#!`.
+        let reg = SkillRegistry::from_skills(vec![SkillSpec {
+            name: "gh-cli".into(),
+            description: "gh cli".into(),
+            body: String::new(),
+            argument_hint: String::new(),
+            skill_refs: vec![],
+            tool_refs: vec![],
+            always_load: false,
+            intent_keywords: vec![],
+            intent_phrases: vec![],
+            intent_bonus_keywords: vec!["pr".into(), "#".into()],
+            intent_penalty_keywords: vec![],
+            intent_penalty_phrases: vec![],
+            intent_penalty: 0,
+        }]);
+        for not_an_issue in [
+            "fix the #include",
+            "why the #[cfg(test)]",
+            "shebang #!/bin/sh",
+        ] {
+            let picked = reg.select_for_message_by_intent(not_an_issue);
+            assert!(
+                picked.iter().all(|s| s.name != "gh-cli"),
+                "'{not_an_issue}' must not trigger gh-cli via #"
+            );
+        }
+        let picked = reg.select_for_message_by_intent("check PR #1234");
+        assert!(picked.iter().any(|s| s.name == "gh-cli"));
+    }
+
+    #[test]
+    fn multiword_phrase_matches_mid_string() {
+        let reg = SkillRegistry::from_skills(vec![SkillSpec {
+            name: "atlassian-cli".into(),
+            description: "atlassian".into(),
+            body: String::new(),
+            argument_hint: String::new(),
+            skill_refs: vec![],
+            tool_refs: vec![],
+            always_load: false,
+            intent_keywords: vec![],
+            intent_phrases: vec!["work item".into()],
+            intent_bonus_keywords: vec![],
+            intent_penalty_keywords: vec![],
+            intent_penalty_phrases: vec![],
+            intent_penalty: 0,
+        }]);
+        let picked = reg.select_for_message_by_intent("show the work item board");
+        assert!(picked.iter().any(|s| s.name == "atlassian-cli"));
+    }
+
+    #[test]
     fn intent_branch_health_penalizes_pr_questions() {
         let reg = SkillRegistry::from_skills(vec![SkillSpec {
             name: "branch-health".into(),
@@ -578,5 +733,38 @@ mod tests {
         let mut loaded = HashSet::new();
         loaded.insert("gh-cli".into());
         assert!(nudge_if_gh_bash_without_gh_cli_skill(["gh auth status"], &loaded).is_none());
+    }
+
+    #[test]
+    fn bash_command_uses_slack_detects_common_forms() {
+        assert!(bash_command_uses_slack("slack api auth.test"));
+        assert!(bash_command_uses_slack("echo hi && slack auth list"));
+        assert!(bash_command_uses_slack(
+            "slack --no-color api conversations.list | head"
+        ));
+        assert!(bash_command_uses_slack("slack\tauth list"));
+        assert!(!bash_command_uses_slack("# slack api auth.test"));
+        assert!(!bash_command_uses_slack("echo 'no-cli-here'"));
+        assert!(!bash_command_uses_slack("gh pr list"));
+        assert!(!bash_command_uses_slack(""));
+    }
+
+    #[test]
+    fn nudge_slack_requires_slack_cli_skill() {
+        let empty = HashSet::new();
+        let nudge = nudge_if_slack_bash_without_slack_cli_skill(
+            ["slack api chat.postMessage channel=C1 text=hi"],
+            &empty,
+        );
+        assert!(nudge.is_some());
+        assert!(nudge.unwrap().contains("slack-cli"));
+
+        let mut loaded = HashSet::new();
+        loaded.insert("slack-cli".into());
+        assert!(
+            nudge_if_slack_bash_without_slack_cli_skill(["slack auth list"], &loaded).is_none()
+        );
+
+        assert!(nudge_if_slack_bash_without_slack_cli_skill(["ls -la"], &empty).is_none());
     }
 }

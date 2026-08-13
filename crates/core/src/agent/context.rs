@@ -19,9 +19,43 @@ pub const SESSION_HISTORY_SUMMARY_PREFIX: &str =
 pub const EARLIER_CONTEXT_SUMMARY_PREFIX: &str =
     "[earlier context summary — archival, not a new user request]";
 
-/// Rough token estimate (~4 chars per token for Latin/mixed text).
+/// True for code points that tokenizers typically emit as ~1 token per glyph
+/// (CJK ideographs, kana, hangul). Latin/mixed text averages ~4 bytes/token.
+fn is_dense_token_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF   // CJK Ext A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+        | 0x3040..=0x30FF // Hiragana + Katakana
+        | 0x31F0..=0x31FF // Katakana Phonetic Extensions
+        | 0x2E80..=0x2EFF // CJK Radicals
+        | 0xAC00..=0xD7AF // Hangul Syllables
+    )
+}
+
+/// Rough token estimate. `text.len()` is byte length; for Latin ~4 bytes/token
+/// holds, but CJK is 3 bytes/char while tokenizing to ~1.5 tokens/char, so a
+/// naive byte/4 underestimates dense scripts by 25%+. Use a per-char model for
+/// dense scripts and add a small low-side buffer so trimming rarely overshoots
+/// the real window.
 pub fn estimate_tokens(text: &str) -> u32 {
-    (text.len() as u32 / 4).max(1)
+    if text.is_empty() {
+        return 1;
+    }
+    let mut dense = 0u32;
+    let mut other_bytes = 0u32;
+    for ch in text.chars() {
+        if is_dense_token_char(ch) {
+            dense += 1;
+        } else {
+            other_bytes += ch.len_utf8() as u32;
+        }
+    }
+    // Dense glyphs ≈ 1.5 tokens each; everything else ≈ 4 bytes/token.
+    let raw = (dense as u64 * 3 / 2) + (other_bytes as u64 / 4);
+    // ×1.15 buffer so a rough estimate rarely under-counts the real window.
+    ((raw * 115 / 100).max(1)) as u32
 }
 
 pub fn estimate_messages_tokens(messages: &[LlmTurnMessage]) -> u32 {
@@ -1196,6 +1230,15 @@ pub async fn pack_session_history_with_llm(
         return Ok(pack_session_history(history, max_messages, token_budget));
     }
 
+    // If the full history already fits the token budget, skip max_messages
+    // truncation and LLM summarization entirely.
+    let (full, _) = pack_history_to_llm_messages(history, usize::MAX);
+    if estimate_messages_tokens(&full) <= token_budget {
+        let mut out = full;
+        repair_native_tool_call_pairs(&mut out);
+        return Ok(out);
+    }
+
     let (mut out, _segment_dropped) = pack_history_to_llm_messages(history, max_messages);
     let segments = history_pack_segments(history);
     let (range, _) = select_history_segment_range(history, &segments, max_messages);
@@ -1213,7 +1256,7 @@ pub async fn pack_session_history_with_llm(
     let dropped_tokens = estimate_messages_tokens(&dropped);
     if dropped_tokens >= history_summary_min_tokens {
         let text = format_history_for_summary(&dropped);
-        let summary = summarize_history_batch(llm, compaction, &text).await?;
+        let summary = summarize_history_batch(llm, compaction, &text, dropped_tokens).await?;
         if !summary.trim().is_empty() {
             out.insert(
                 0,
@@ -1282,8 +1325,7 @@ pub fn chat_message_to_llm(msg: &ChatMessage) -> LlmTurnMessage {
 
 /// Truncate an oversized system prompt — drop bulky sections before blind tail cut.
 pub fn trim_system_content(content: &mut String, max_tokens: u32) {
-    let max_chars = (max_tokens as usize).saturating_mul(4);
-    if content.chars().count() <= max_chars {
+    if estimate_tokens(content) <= max_tokens {
         return;
     }
     // NOTE: "Available skills" is no longer in the system prompt (it's a
@@ -1292,7 +1334,7 @@ pub fn trim_system_content(content: &mut String, max_tokens: u32) {
     const TOOLS: &str = "\n## Tools\n";
     if let Some(tech_start) = content.find(TECH) {
         let before = content[..tech_start].to_string();
-        if before.chars().count() <= max_chars {
+        if estimate_tokens(&before) <= max_tokens {
             *content = before;
             content.push_str("\n\n[Techniques omitted for context budget — use skill_load]");
             return;
@@ -1300,13 +1342,22 @@ pub fn trim_system_content(content: &mut String, max_tokens: u32) {
     }
     if let Some(tools_start) = content.find(TOOLS) {
         let before = content[..tools_start].to_string();
-        if before.chars().count() <= max_chars {
+        if estimate_tokens(&before) <= max_tokens {
             *content = before;
             content.push_str("\n\n[Tools section omitted for context budget]");
             return;
         }
     }
-    *content = truncate_chars(content, max_chars);
+    // Shrink the tail until the estimate fits (dense-script aware).
+    while estimate_tokens(content) > max_tokens && content.chars().count() > 64 {
+        let cut = (content.len() * 2 / 3).max(64);
+        let idx = content
+            .char_indices()
+            .nth(cut.min(content.chars().count()))
+            .map(|(i, _)| i)
+            .unwrap_or(content.len());
+        content.truncate(idx);
+    }
     content.push_str("\n\n[system prompt truncated for context budget]");
 }
 
@@ -1561,17 +1612,31 @@ fn collapsible_indices_for_summary(messages: &[LlmTurnMessage], tail_protect: us
 }
 
 /// Batch older turns into one LLM summary message (harness nudges stay in place).
+///
+/// The summary call itself can take tens of seconds on a 25B local model, so
+/// the caller passes the chat `cancel` flag: the loop checks it before each
+/// batch (and between passes) so Esc aborts compression promptly instead of
+/// running all remaining summarization passes.
 async fn try_collapse_old_messages_with_llm(
     messages: &mut Vec<LlmTurnMessage>,
     token_budget: u32,
     llm: &LlmClient,
     summary_min_tokens: u32,
     compaction: CompactionStrategy,
+    cancel: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<()> {
     const TAIL_PROTECT: usize = 8;
     const MAX_PASSES: u32 = 4;
 
     for _ in 0..MAX_PASSES {
+        if cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Err(crate::error::CoworkerError::Workflow(
+                "chat cancelled".into(),
+            ));
+        }
         if estimate_messages_tokens(messages) <= token_budget {
             return Ok(());
         }
@@ -1585,7 +1650,7 @@ async fn try_collapse_old_messages_with_llm(
             break;
         }
         let text = format_history_for_summary(&batch);
-        let summary = summarize_history_batch(llm, compaction, &text).await?;
+        let summary = summarize_history_batch(llm, compaction, &text, batch_tokens).await?;
         if summary.trim().is_empty() {
             break;
         }
@@ -1608,6 +1673,7 @@ async fn summarize_history_batch(
     llm: &LlmClient,
     compaction: CompactionStrategy,
     text: &str,
+    batch_tokens: u32,
 ) -> Result<String> {
     if compaction == CompactionStrategy::Ops {
         let preserved = extract_ops_critical_lines(text);
@@ -1616,9 +1682,12 @@ async fn summarize_history_batch(
         }
     }
     match compaction {
-        CompactionStrategy::Code => llm.summarize_coding_session_history(text).await,
-        CompactionStrategy::Ops => llm.summarize_ops_session_history(text).await,
-        CompactionStrategy::Generic => llm.summarize_session_history(text).await,
+        CompactionStrategy::Code => {
+            llm.summarize_coding_session_history(text, batch_tokens)
+                .await
+        }
+        CompactionStrategy::Ops => llm.summarize_ops_session_history(text, batch_tokens).await,
+        CompactionStrategy::Generic => llm.summarize_session_history(text, batch_tokens).await,
     }
 }
 
@@ -1630,6 +1699,7 @@ pub async fn trim_llm_messages_with_llm(
     compress_with_llm: bool,
     summary_min_tokens: u32,
     compaction: CompactionStrategy,
+    cancel: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) {
     if compress_with_llm && estimate_messages_tokens(messages) > token_budget {
         if let Err(e) = try_collapse_old_messages_with_llm(
@@ -1638,6 +1708,7 @@ pub async fn trim_llm_messages_with_llm(
             llm,
             summary_min_tokens,
             compaction,
+            cancel,
         )
         .await
         {
@@ -1914,8 +1985,11 @@ fn summarize_message_at(
         shrink_tool_result_message(&mut messages[idx], compaction);
         return;
     }
-    let preview: String = messages[idx].content.chars().take(500).collect();
-    messages[idx].content = format!("[earlier {role} message]\n{preview}…");
+    // Local fallback: keep signal instead of a blind 500-char head preview —
+    // critical lines (errors, file paths, PR refs) plus head+tail of the rest,
+    // so the earlier assistant reply retains its conclusions for continuity.
+    let compacted = compact_history_locally(&messages[idx].content, EARLIER_MESSAGE_LOCAL_CHARS);
+    messages[idx].content = format!("[earlier {role} message]\n{compacted}");
 }
 
 /// True when text is a harness/LLM tool transcript (not a user-facing assistant reply).
@@ -2012,6 +2086,9 @@ fn extract_tool_label(content: &str) -> &str {
 }
 
 /// Local fallback when the session-history summarizer LLM is offline or fails.
+/// Unlike a blind truncation, it preserves signal: critical lines (errors,
+/// paths, PR refs, exit codes) plus a head+tail preview, so the oldest turns
+/// aren't reduced to an unreadable stub.
 pub fn truncate_reasoning_local(text: &str, max_chars: usize) -> String {
     let t = text.trim();
     if t.len() <= max_chars {
@@ -2023,12 +2100,123 @@ pub fn truncate_reasoning_local(text: &str, max_chars: usize) -> String {
     )
 }
 
+/// Lines worth keeping when compacting a code/generic session offline.
+pub fn extract_generic_critical_lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        let keep = lower.starts_with("error")
+            || lower.starts_with("warning:")
+            || lower.starts_with("exit:")
+            || lower.starts_with("cwd:")
+            || lower.starts_with("status:")
+            || lower.starts_with("command:")
+            || lower.starts_with("review:")
+            || lower.starts_with("failed")
+            || lower.contains("path=")
+            || lower.contains("file:")
+            || lower.contains("pr #")
+            || lower.contains(".rs:")
+            || lower.contains(".py:")
+            || lower.contains(".ts:")
+            || lower.contains(".tsx:")
+            || lower.contains(".go:")
+            || (t.starts_with('+') && !t.starts_with("+++") && t.contains("fn "))
+            || (t.starts_with('-') && !t.starts_with("---") && t.contains("fn "));
+        if keep {
+            out.push(t.chars().take(CHAR_LINE_KEEP).collect());
+        }
+    }
+    out
+}
+
+const CHAR_LINE_KEEP: usize = 240;
+
+/// Char budget for locally compacting an individual earlier message
+/// (`summarize_message_at` local fallback): critical lines + head/tail.
+const EARLIER_MESSAGE_LOCAL_CHARS: usize = 500;
+
+/// Offline compaction of an oversized session-history window: keep critical
+/// lines, then head+tail preview of the rest. Two-stage like
+/// `extract_ops_critical_lines`, but tuned for code/generic sessions.
+pub fn compact_history_locally(text: &str, max_chars: usize) -> String {
+    let t = text.trim();
+    if t.chars().count() <= max_chars {
+        return t.to_string();
+    }
+    // Reserve up to half the budget for critical lines (deduped, capped).
+    let critical_cap = (max_chars / 2).saturating_sub(48);
+    let mut critical = Vec::new();
+    {
+        let mut addressed = std::collections::HashSet::new();
+        let mut crit_chars = 0usize;
+        for line in extract_generic_critical_lines(t) {
+            if crit_chars + line.chars().count() > critical_cap {
+                break;
+            }
+            if addressed.insert(line.clone()) {
+                crit_chars += line.chars().count() + 1;
+                critical.push(line);
+            }
+        }
+    }
+    let body_cap = max_chars
+        .saturating_sub(
+            critical
+                .iter()
+                .map(|l| l.chars().count() + 1)
+                .sum::<usize>(),
+        )
+        .saturating_sub(48)
+        .max(32);
+    let body = truncate_chars_head_tail(t, body_cap);
+    let omitted = t.chars().count().saturating_sub(max_chars);
+    let mut out = String::new();
+    if !critical.is_empty() {
+        out.push_str(&critical.join("\n"));
+        out.push_str("\n\n");
+    }
+    out.push_str(&body);
+    out.push_str(&format!(
+        "\n[history compacted offline — {omitted} chars omitted]"
+    ));
+    out
+}
+
 /// Resolve how many tokens prior session turns may use.
 pub fn history_token_budget(budget: &TokenBudget, configured: u32) -> u32 {
     if configured > 0 {
         return configured.min(budget.input_budget() * 3 / 4);
     }
     budget.history_budget()
+}
+
+/// Cap a line-based skill catalog (## Available skills) to `max_tokens`,
+/// dropping trailing lines (whole lines only) so the injected message never
+/// silently overruns the system budget. Whole lines keep the markdown valid.
+pub fn cap_skill_catalog(catalog: &str, max_tokens: u32) -> String {
+    if catalog.is_empty() || estimate_tokens(catalog) <= max_tokens {
+        return catalog.to_string();
+    }
+    let mut kept_text = String::new();
+    for line in catalog.lines() {
+        let mut probe = kept_text.clone();
+        probe.push_str(line);
+        probe.push('\n');
+        if !kept_text.is_empty() && estimate_tokens(&probe) > max_tokens {
+            break;
+        }
+        kept_text = probe;
+    }
+    let mut out = kept_text.trim_end().to_string();
+    out.push_str(
+        "\n\n… [additional skills omitted for context budget — use skill_search to discover]",
+    );
+    out
 }
 
 #[cfg(test)]
@@ -2328,6 +2516,72 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
     #[test]
     fn estimate_tokens_nonzero() {
         assert!(estimate_tokens("hello") >= 1);
+    }
+
+    #[test]
+    fn estimate_tokens_dense_scripts_not_underestimated() {
+        // CJK is 3 bytes/char but tokenizes to ~1.5 tokens/char; a naive
+        // byte/4 model would under-count badly for the same byte length.
+        let cjk = "你好，世界。今天天气很好，我们一起编写代码吧。";
+        let same_bytes_latin = format!("{}", "a".repeat(cjk.len()));
+        // Every CJK char must cost meaningfully more than the old byte/4 model.
+        let cjk_t = estimate_tokens(cjk);
+        // sanity: at least ~1.1 token per char for a dense sentence.
+        let chars = cjk.chars().count() as u32;
+        assert!(
+            cjk_t >= chars,
+            "CJK roughly 1+ tokens/char, got {cjk_t} for {chars} chars"
+        );
+        // The same byte-count in ASCII should not exceed the CJK estimate by
+        // a wide margin (dense scripts are the worst case, not spuriously cheap).
+        let latin_t = estimate_tokens(&same_bytes_latin);
+        assert!(
+            cjk_t > latin_t / 2,
+            "CJK should cost substantially more than ASCII for equal bytes"
+        );
+    }
+
+    #[test]
+    fn estimate_tokens_ascii_scales_with_length() {
+        assert!(estimate_tokens("hello world") > estimate_tokens("hi"));
+        assert_eq!(estimate_tokens(""), 1);
+    }
+
+    #[test]
+    fn cap_skill_catalog_keeps_whole_lines_and_annotates() {
+        let catalog = "- **a** — alpha\n- **b** — beta\n- **c** — gamma\n";
+        // Tiny budget forces drops, but only whole lines are dropped.
+        let capped = cap_skill_catalog(catalog, 2);
+        assert!(capped.contains("skill_search"), "got: {capped}");
+        assert!(capped.contains("omitted"));
+        // Large budget leaves the catalog untouched.
+        let uncapped = cap_skill_catalog(catalog, 10_000);
+        assert_eq!(uncapped, catalog);
+    }
+
+    #[test]
+    fn compact_history_locally_keeps_critical_lines_and_head_tail() {
+        let mut history = String::new();
+        for i in 0..200 {
+            history.push_str(&format!("turn {i}: some ordinary content line {i}\n"));
+        }
+        history.push_str("error: acme/widget/src/lib.rs:42 unit test failed\n");
+        history.push_str("cwd: /workspace\n");
+
+        let out = compact_history_locally(&history, 600);
+        // The error + cwd lines survive the offline compaction.
+        assert!(out.contains("lib.rs:42"), "got: {out}");
+        assert!(out.contains("cwd: /workspace"));
+        assert!(out.contains("omitted"));
+        assert!(
+            out.chars().count() <= 600 + 16,
+            "budget respected: {}",
+            out.chars().count()
+        );
+
+        // Short inputs pass through unchanged.
+        let small = compact_history_locally("hello", 600);
+        assert_eq!(small, "hello");
     }
 
     #[test]
@@ -2638,6 +2892,87 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
         assert!(after < before);
         // Eight tail tool rows stay large by design; budget must allow that protected tail.
         assert!(after <= 7_200);
+    }
+
+    #[test]
+    fn local_message_compact_keeps_critical_lines_not_just_preview() {
+        // An oversized earlier assistant message must retain its critical lines
+        // (file paths / errors) through the local fallback, not a blind preview.
+        let mut msgs = vec![LlmTurnMessage::new("system", "sys")];
+        msgs.push(LlmTurnMessage::new(
+            "user",
+            format!(
+                "assistant analysis:\nerror: src/lib.rs:42 unit test failed\n{}",
+                "padding ".repeat(2000)
+            ),
+        ));
+        // TAIL_PROTECT=8 means trim only touches the window before the last 8
+        // rows; pad with enough cheap rows so the target message gets compressed.
+        for i in 0..12 {
+            msgs.push(LlmTurnMessage::new("user", format!("later turn {i}")));
+        }
+        trim_llm_messages(&mut msgs, 1_200, CompactionStrategy::Code);
+        let compacted = &msgs[1].content;
+        assert!(
+            compacted.contains("src/lib.rs:42"),
+            "critical line must survive local compaction, got: {compacted}"
+        );
+        assert!(compacted.contains("[earlier user message]"));
+        // Budget respected: content stays small.
+        assert!(compacted.chars().count() < 1500);
+    }
+
+    #[tokio::test]
+    async fn llm_collapse_aborts_when_cancel_requested() {
+        use crate::config::LlmConfig;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let cfg = LlmConfig {
+            base_url: "http://127.0.0.1:9/v1".into(),
+            model: "test-model".into(),
+            context_limit: 64_000,
+            log_page_lines: 200,
+            max_log_pages: 2,
+            concurrency: 1,
+            structured_output: false,
+            max_output_tokens: 2048,
+            think: false,
+            history_summary_tokens: 256,
+            ..Default::default()
+        };
+        let llm = LlmClient::new(cfg, false); // offline — summarize never hits the network
+
+        // 30 fat turns push us far over any reasonable budget.
+        let mut msgs = vec![LlmTurnMessage::new("system", "sys")];
+        for i in 0..30 {
+            msgs.push(LlmTurnMessage::new(
+                "user",
+                format!("turn {i}: {}", "x".repeat(4_000)),
+            ));
+        }
+        let before = msgs.clone();
+        let cancel = Arc::new(AtomicBool::new(true));
+
+        let res = try_collapse_old_messages_with_llm(
+            &mut msgs,
+            1_000,
+            &llm,
+            400,
+            CompactionStrategy::Code,
+            &Some(cancel),
+        )
+        .await;
+
+        // Cancelled: compression aborts with an error and leaves messages intact
+        // (the loop checks cancel before the first summarize call).
+        assert!(res.is_err(), "cancelled compression must error");
+        assert_eq!(msgs.len(), before.len(), "no collapse on cancel");
+        assert_eq!(
+            msgs.iter().map(|m| m.content.len()).sum::<usize>(),
+            before.iter().map(|m| m.content.len()).sum::<usize>(),
+            "message contents untouched on cancel"
+        );
     }
 
     #[test]

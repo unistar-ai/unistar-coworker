@@ -59,15 +59,23 @@ pub const CURRENT_CONFIG_VERSION: u32 = 1;
 
 /// Apply in-memory YAML migrations before deserializing [`Config`].
 pub fn migrate_config_value(doc: &mut Value) {
-    let mut version = doc
+    let version = doc
         .get("config_version")
         .and_then(|v| v.as_u64())
         .map(|n| n as u32)
         .unwrap_or(1);
 
+    if version > CURRENT_CONFIG_VERSION {
+        tracing::warn!(
+            "config written by a newer binary (config_version={version} > {CURRENT_CONFIG_VERSION}); \
+             fields introduced later may be ignored — consider upgrading unistar-coworker"
+        );
+    }
+
+    let mut version = version;
     while version < CURRENT_CONFIG_VERSION {
         version = match version {
-            // v1 → v2 placeholder: add future field renames here.
+            // v1 → current placeholder: add future field renames here.
             1 => CURRENT_CONFIG_VERSION,
             _ => CURRENT_CONFIG_VERSION,
         };
@@ -239,8 +247,6 @@ pub struct McpConfig {
 pub struct McpDefaults {
     #[serde(default = "default_mcp_timeout_secs")]
     pub timeout_secs: u64,
-    #[serde(default = "default_true")]
-    pub lazy: bool,
     #[serde(default)]
     pub startup: McpStartup,
     #[serde(default = "default_mcp_max_output_chars")]
@@ -259,7 +265,6 @@ impl Default for McpDefaults {
     fn default() -> Self {
         Self {
             timeout_secs: default_mcp_timeout_secs(),
-            lazy: true,
             startup: McpStartup::OnDemand,
             max_output_chars: default_mcp_max_output_chars(),
         }
@@ -1120,15 +1125,38 @@ impl Config {
     }
 }
 
-/// Expand `${VAR}` from the environment when the whole value is a single placeholder.
+/// Expand `${VAR}` (whole value *or* substring) from the environment.
+/// `Authorization: Bearer ${TOKEN}` and `args` placeholders now resolve too.
 pub fn resolve_env_string(value: &mut String) {
-    if let Some(rest) = value.strip_prefix("${") {
-        if let Some(var) = rest.strip_suffix('}') {
-            if let Ok(v) = std::env::var(var) {
-                *value = v;
+    if !value.contains("${") {
+        return;
+    }
+    // Resolve every `${VAR}` occurrence left-to-right so multi-placeholder
+    // values (e.g. `http://${HOST}:${PORT}`) all expand.
+    let mut out = value.clone();
+    let mut cursor = 0usize;
+    while let Some(start) = out[cursor..].find("${") {
+        let abs_start = cursor + start;
+        let Some(rel_end) = out[abs_start..].find('}') else {
+            break;
+        };
+        let abs_end = abs_start + rel_end;
+        let var = &out[abs_start + 2..abs_end];
+        if var.is_empty() {
+            break;
+        }
+        match std::env::var(var) {
+            Ok(v) => {
+                out.replace_range(abs_start..abs_end + 1, &v);
+                cursor = abs_start + v.len();
+            }
+            Err(_) => {
+                // Leave unresolved so doctor/loading can report it.
+                cursor = abs_end + 1;
             }
         }
     }
+    *value = out;
 }
 
 /// True when the value is still an unresolved `${VAR}` placeholder.
@@ -1143,8 +1171,14 @@ fn resolve_env_map(map: &mut HashMap<String, String>) {
     }
 }
 
+/// Expand `~/` prefix and a standalone `~` to the user's home directory.
 pub fn expand_tilde(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
+    let trimmed = path.trim();
+    if trimmed == "~" {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home).join(rest);
         }
@@ -1160,6 +1194,42 @@ mod tests {
     fn expand_home() {
         let p = expand_tilde("~/foo");
         assert!(p.to_string_lossy().contains("foo"));
+    }
+
+    #[test]
+    fn expand_home_standalone() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(expand_tilde("~"), PathBuf::from(&home));
+        assert_eq!(expand_tilde("~/"), PathBuf::from(&home));
+    }
+
+    #[test]
+    fn resolve_env_string_supports_substring_placeholders() {
+        std::env::set_var("COWORKER_TEST_HOST", "example.com");
+        std::env::set_var("COWORKER_TEST_PORT", "9090");
+
+        // Whole-value placeholder (legacy behavior).
+        let mut whole = "${COWORKER_TEST_HOST}".to_string();
+        resolve_env_string(&mut whole);
+        assert_eq!(whole, "example.com");
+
+        // Substring placeholder in a Bearer header.
+        let mut header = "Bearer ${COWORKER_TEST_HOST}".to_string();
+        resolve_env_string(&mut header);
+        assert_eq!(header, "Bearer example.com");
+
+        // Multiple placeholders in one value.
+        let mut url = "http://${COWORKER_TEST_HOST}:${COWORKER_TEST_PORT}/mcp".to_string();
+        resolve_env_string(&mut url);
+        assert_eq!(url, "http://example.com:9090/mcp");
+
+        // Unresolved variables are left as-is (doctor reports them).
+        let mut missing = "Bearer ${COWORKER_TEST_MISSING_VAR}".to_string();
+        resolve_env_string(&mut missing);
+        assert_eq!(missing, "Bearer ${COWORKER_TEST_MISSING_VAR}");
+
+        std::env::remove_var("COWORKER_TEST_HOST");
+        std::env::remove_var("COWORKER_TEST_PORT");
     }
 
     #[test]

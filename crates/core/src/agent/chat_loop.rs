@@ -10,7 +10,8 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::agent::ask_user_tool::{
-    self, format_pending_question_body, format_user_answer_body, is_ask_user_tool, AskUserPause,
+    self, format_pending_question_body, format_user_answer_body_with_question, is_ask_user_tool,
+    AskUserPause,
 };
 use crate::agent::bash_tool;
 use crate::agent::budget::TokenBudget;
@@ -411,7 +412,7 @@ impl ChatProgress {
             }
             Self::UserAnswerResolved { answer, .. } => {
                 let preview = truncate_chars(answer.trim(), 80);
-                format!("  ✓ ask_user: {preview}")
+                format!("  ✓ ask_user answered: {preview}")
             }
             Self::ReasoningCompressing => "  … summarizing reasoning".into(),
             Self::DuplicateToolBlocked {
@@ -1075,13 +1076,16 @@ pub async fn run_chat_turn(
     // isn't subject to trim_system_content's budget cuts. The catalog lists
     // every skill's name + description; the model uses it to pick skill_load
     // targets. Keeping it separate means a large skill set won't cause
-    // mid-word truncation of the core system prompt.
+    // mid-word truncation of the core system prompt. It is still bounded so
+    // the combined system footprint stays inside `system_budget()`.
     let catalog = prompt_bundle.skill_catalog.trim();
     if !catalog.is_empty() {
-        llm_messages.push(LlmTurnMessage::new(
-            "system",
-            format!("## Available skills\n\n{catalog}"),
-        ));
+        let catalog_cap = token_budget.system_budget() / 2;
+        let capped = crate::agent::context::cap_skill_catalog(
+            &format!("## Available skills\n\n{catalog}"),
+            catalog_cap,
+        );
+        llm_messages.push(LlmTurnMessage::new("system", capped));
     }
     if !runtime_plan.skip_llm_injection {
         let session_context = format_session_context_message(&runtime_plan.llm_body);
@@ -1104,18 +1108,41 @@ pub async fn run_chat_turn(
         summary_llm.as_deref().unwrap_or_else(|| llm.as_ref());
 
     let compaction = config.chat.compaction.to_strategy();
-    llm_messages.extend(
+    // Pack history to the *per-turn* message budget (not the conservative 40%
+    // history cap) so we don't pay for a costly LLM summarization when the
+    // turn could simply hold the full history. The 40% cap remains the
+    // packing floor when the user explicitly configured `history_tokens`, but
+    // with no explicit override the roomier per-turn budget wins and the loop
+    // trim below enforces the final limit.
+    let pack_tools = native_tools_for_session(&discovery, tool_mode).await;
+    let pack_budget = message_budget_for_tools(token_budget.input_budget(), &pack_tools);
+    let pack_cap = if config.chat.history_tokens > 0 {
+        history_token_cap
+    } else {
+        pack_budget
+    };
+    // Cancel-aware history packing: the summarizer can take tens of seconds, so
+    // Esc must abort it. `race_chat_cancel` races the inner future (whose output
+    // is itself a Result), so unwrap both layers here.
+    let packed = match race_chat_cancel(
+        cancel.clone(),
         pack_session_history_with_llm(
             &history,
             config.chat.history_messages as usize,
-            history_token_cap,
+            pack_cap,
             history_llm,
             config.chat.compress_history,
             config.chat.history_summary_min_tokens,
             compaction,
-        )
-        .await?,
-    );
+        ),
+    )
+    .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return Err(e),
+        Err(e) => return Err(e),
+    };
+    llm_messages.extend(packed);
     ensure_current_user_task(&mut llm_messages, user_task);
     prune_stale_missing_arg_nudges(&mut llm_messages);
 
@@ -1168,6 +1195,7 @@ pub async fn run_chat_turn(
     let mut duplicate_ui_shown: HashSet<String> = HashSet::new();
     let mut duplicate_forced_reply_nudged = false;
     let mut harness_corrections = 0u32;
+    let mut context_pressure_retries = 0u32;
     let turn_started = Instant::now();
     let mut llm_rounds = 0u32;
     let config_arc = Arc::new(config.clone());
@@ -1230,6 +1258,7 @@ pub async fn run_chat_turn(
                 config.chat.compress_history,
                 config.chat.history_summary_min_tokens,
                 compaction,
+                &cancel,
             ),
         )
         .await?;
@@ -1292,7 +1321,33 @@ pub async fn run_chat_turn(
                 .await
                 {
                     Ok(Ok(Ok(outcome))) => Some(outcome),
-                    Ok(Ok(Err(e))) => return Err(e),
+                    Ok(Ok(Err(e))) => {
+                        if try_compact_after_llm_pressure(
+                            &e,
+                            &mut context_pressure_retries,
+                            &mut llm_messages,
+                            &mut llm_rounds,
+                            message_budget,
+                            history_llm,
+                            config.chat.history_summary_min_tokens,
+                            compaction,
+                            user_task,
+                            &progress,
+                            store.as_ref(),
+                            &session.id,
+                            &token_budget,
+                            &discovery,
+                            tool_mode,
+                            Some((runtime_panel.0.as_str(), runtime_panel.1)),
+                            &reasoning_originals,
+                            cancel.clone(),
+                        )
+                        .await?
+                        {
+                            continue;
+                        }
+                        return Err(e);
+                    }
                     Ok(Err(_)) => {
                         tracing::warn!(
                             "chat llm step timed out after {}s (round {llm_rounds})",
@@ -1317,8 +1372,8 @@ Call one tool via the native tool API, or reply with a short natural-language an
                     Err(e) => return Err(e),
                 }
             }
-            None => Some(
-                race_chat_cancel(
+            None => {
+                match race_chat_cancel(
                     cancel.clone(),
                     llm.chat_agent_step_with_progress(
                         &llm_messages,
@@ -1345,12 +1400,46 @@ Call one tool via the native tool API, or reply with a short natural-language an
                         },
                     ),
                 )
-                .await??,
-            ),
+                .await
+                {
+                    Ok(Ok(outcome)) => Some(outcome),
+                    Ok(Err(e)) => {
+                        if try_compact_after_llm_pressure(
+                            &e,
+                            &mut context_pressure_retries,
+                            &mut llm_messages,
+                            &mut llm_rounds,
+                            message_budget,
+                            history_llm,
+                            config.chat.history_summary_min_tokens,
+                            compaction,
+                            user_task,
+                            &progress,
+                            store.as_ref(),
+                            &session.id,
+                            &token_budget,
+                            &discovery,
+                            tool_mode,
+                            Some((runtime_panel.0.as_str(), runtime_panel.1)),
+                            &reasoning_originals,
+                            cancel.clone(),
+                        )
+                        .await?
+                        {
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         };
         let Some(outcome) = outcome else {
             continue;
         };
+        // A successful LLM step clears overflow budget so a later oversize
+        // request in the same turn can still compact+retry.
+        context_pressure_retries = 0;
         if let Some(raw) = &outcome.reasoning_for_context {
             let will_compress = crate::llm::chat::should_compress_reasoning(
                 config.chat.compress_reasoning,
@@ -1625,6 +1714,27 @@ from tool results already in context.";
                 if let Some(nudge) = {
                     let state = discovery.lock().await;
                     crate::engine::skill_routing::nudge_if_acli_bash_without_atlassian_cli_skill(
+                        bash_cmds.iter().copied(),
+                        &state.loaded_skills,
+                    )
+                } {
+                    if harness_retry_or_stop(
+                        &mut harness_corrections,
+                        &progress,
+                        store.as_ref(),
+                        &session.id,
+                        &nudge,
+                        &mut llm_messages,
+                    )
+                    .await?
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(nudge) = {
+                    let state = discovery.lock().await;
+                    crate::engine::skill_routing::nudge_if_slack_bash_without_slack_cli_skill(
                         bash_cmds.iter().copied(),
                         &state.loaded_skills,
                     )
@@ -2403,7 +2513,11 @@ async fn apply_user_answer_resolution(
         tool_args,
     } = resume;
 
-    let body = format_user_answer_body(answer);
+    let question = tool_args
+        .get("question")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let body = format_user_answer_body_with_question(question, answer);
     let ctx = format_tool_context_message("ask_user", tool_args, true, &body);
     let marker = format!("question_id={question_id}");
     let history = store.list_chat_messages(session_id, 10_000).await?;
@@ -2831,6 +2945,105 @@ fn chat_limit_reached(max: u32, used: u32) -> bool {
 
 fn chat_duration_exceeded(max_secs: u64, started: Instant) -> bool {
     max_secs > 0 && started.elapsed().as_secs() >= max_secs
+}
+
+const MAX_CONTEXT_PRESSURE_RETRIES: u32 = 3;
+
+/// After context overflow or empty tools-turn: force-compact history and ask the
+/// caller to retry the LLM step instead of aborting the turn.
+///
+/// Returns `Ok(true)` when messages were compacted and the turn loop should
+/// `continue`. Returns `Ok(false)` when the error is not recoverable this way
+/// (or retries are exhausted) so the caller can propagate the original error.
+#[allow(clippy::too_many_arguments)]
+async fn try_compact_after_llm_pressure(
+    err: &CoworkerError,
+    pressure_retries: &mut u32,
+    llm_messages: &mut Vec<LlmTurnMessage>,
+    llm_rounds: &mut u32,
+    message_budget: u32,
+    history_llm: &LlmClient,
+    history_summary_min_tokens: u32,
+    compaction: crate::agent::context::CompactionStrategy,
+    user_task: &str,
+    progress: &Option<broadcast::Sender<AppEvent>>,
+    store: &dyn Store,
+    session_id: &Uuid,
+    token_budget: &TokenBudget,
+    discovery: &Arc<Mutex<ChatDiscoveryState>>,
+    tool_mode: ChatToolMode,
+    runtime_panel: Option<(&str, u64)>,
+    reasoning_originals: &HashMap<String, String>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<bool> {
+    if !crate::llm::should_compact_and_retry_llm_error(err) {
+        return Ok(false);
+    }
+    if *pressure_retries >= MAX_CONTEXT_PRESSURE_RETRIES {
+        tracing::warn!(
+            "LLM context pressure persisted after {MAX_CONTEXT_PRESSURE_RETRIES} compact retries; aborting turn"
+        );
+        return Ok(false);
+    }
+    *pressure_retries += 1;
+    let attempt = *pressure_retries;
+    let before = crate::agent::context::estimate_messages_tokens(llm_messages);
+    let target = crate::llm::context_overflow_compact_target(before, attempt, err)
+        .min(message_budget.saturating_mul(85).saturating_div(100));
+
+    let kind = if crate::llm::is_context_overflow_llm_error(err) {
+        "Prompt exceeded model context"
+    } else {
+        "Model returned empty content (context likely too large)"
+    };
+    tracing::warn!(
+        "{kind} ({err}); compacting messages ~{before} → ≤{target} tokens (retry {attempt}/{MAX_CONTEXT_PRESSURE_RETRIES})"
+    );
+    emit_progress(
+        progress,
+        ChatProgress::HarnessNudge {
+            retry: attempt,
+            preview: format!(
+                "{kind} — compacting history and retrying ({attempt}/{MAX_CONTEXT_PRESSURE_RETRIES})"
+            ),
+        },
+    );
+
+    race_chat_cancel(
+        cancel.clone(),
+        trim_llm_messages_with_llm(
+            llm_messages,
+            target,
+            history_llm,
+            // Always allow LLM summarizer on pressure recovery — the cheap local
+            // trim alone often cannot reclaim enough tokens when the estimator
+            // undercounted.
+            true,
+            history_summary_min_tokens,
+            compaction,
+            &cancel,
+        ),
+    )
+    .await?;
+    ensure_current_user_task(llm_messages, user_task);
+    // Do not charge this failed pressure attempt against the turn budget.
+    *llm_rounds = llm_rounds.saturating_sub(1);
+
+    let after = crate::agent::context::estimate_messages_tokens(llm_messages);
+    tracing::info!("context pressure compact: ~{before} → ~{after} message tokens");
+    emit_context_snapshot(
+        progress,
+        llm_messages,
+        *llm_rounds,
+        token_budget,
+        discovery,
+        tool_mode,
+        runtime_panel,
+        Some((store, *session_id)),
+        reasoning_originals,
+    )
+    .await;
+    Ok(true)
 }
 
 fn chat_llm_step_timeout(max_secs: u64) -> Option<Duration> {
@@ -3610,7 +3823,10 @@ mod tests {
         assert_eq!(snap.messages.len(), 2);
         assert_eq!(snap.turn, 2);
         assert_eq!(snap.context_limit, 64_000);
-        assert_eq!(snap.input_budget, 52_523);
+        assert_eq!(
+            snap.input_budget,
+            TokenBudget::from_config(64_000).input_budget()
+        );
         assert!(snap.message_tokens > 0);
         assert_eq!(snap.messages[0].display_role, "system");
         assert_eq!(snap.messages[1].display_role, "tool");

@@ -120,7 +120,19 @@ pub fn parse_markdown_spec(raw: &str) -> Result<MarkdownSpec> {
         return Ok(empty_markdown_spec(raw.to_string()));
     };
 
-    let meta: SpecFrontmatter = serde_yaml::from_str(front.trim()).unwrap_or_default();
+    let meta: SpecFrontmatter = match serde_yaml::from_str(front.trim()) {
+        Ok(meta) => meta,
+        Err(e) => {
+            // A malformed frontmatter silently degrading to an unnamed skill
+            // destroys intent routing and the catalog; surface it instead.
+            tracing::warn!(
+                error = %e,
+                front_start = ?front.trim().chars().take(80).collect::<String>(),
+                "skill frontmatter failed to parse; skill metadata will be empty"
+            );
+            SpecFrontmatter::default()
+        }
+    };
 
     Ok(MarkdownSpec {
         name: meta.name,
@@ -171,7 +183,23 @@ pub fn resolve_skill_ref(name: &str) -> PathBuf {
 }
 
 pub fn load_skills(paths: &[PathBuf]) -> Result<Vec<SkillSpec>> {
-    paths.iter().map(|p| load_skill(p.as_path())).collect()
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        match load_skill(p.as_path()) {
+            Ok(spec) => out.push(spec),
+            Err(e) => {
+                // Tolerant: a missing/unreadable skill (e.g. packaged deploy
+                // without the repo skills/ tree) must not take the whole chat
+                // session down — skip with a warning instead.
+                tracing::warn!(
+                    error = %e,
+                    path = %p.display(),
+                    "skipping unreadable skill"
+                );
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn load_skills_from_refs(refs: &[String]) -> Result<Vec<SkillSpec>> {

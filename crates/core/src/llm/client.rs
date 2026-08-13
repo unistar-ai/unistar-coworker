@@ -596,16 +596,32 @@ Call tools to continue, or reply with a complete synthesis when the task is done
                     &msgs,
                     tools,
                     num_predict,
+                    think_override,
                     cancel.clone(),
                     reasoning_only_warn_secs,
                     &mut on_buffer,
+                    // Seed from prior partial on transient retry (same turn).
+                    if i > 0
+                        && (!last.content.is_empty()
+                            || !last.reasoning.is_empty()
+                            || !last.tool_calls.is_empty())
+                    {
+                        Some(&last)
+                    } else {
+                        None
+                    },
                 )
                 .await
             {
                 Ok(turn) => turn,
-                Err(e) if i + 1 < attempt_count => {
+                // Only burn a full re-prefill on transient (network / timeout /
+                // 5xx) failures — a deterministic error (bad request, auth,
+                // unsupported param) will never succeed by re-sending the whole
+                // prompt, so return it immediately instead of retrying.
+                Err(e) if i + 1 < attempt_count && is_transient_llm_error(&e) => {
                     tracing::warn!("chat tools stream failed ({e}); retrying");
-                    last = super::chat::ChatToolsTurn::default();
+                    // Keep `last` so a later retry / final failure retains partial
+                    // content for UI continuity (do not clear the buffer).
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -613,7 +629,10 @@ Call tools to continue, or reply with a complete synthesis when the task is done
             last = turn.clone();
             let needs_retry = super::chat::agent_tools_turn_needs_retry(&last, think_was_on);
             if needs_retry && i + 1 < attempt_count {
-                tracing::warn!("chat tools turn incomplete; retrying without think");
+                tracing::warn!(
+                    "chat tools turn incomplete; retrying with think=false (attempt {})",
+                    i + 2
+                );
                 continue;
             }
             if last.content.trim().is_empty() && last.tool_calls.is_empty() {
@@ -636,9 +655,11 @@ Call tools to continue, or reply with a complete synthesis when the task is done
         messages: &serde_json::Value,
         tools: &[serde_json::Value],
         num_predict: u32,
+        think_override: Option<bool>,
         cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         reasoning_only_warn_secs: u64,
         on_buffer: &mut F,
+        seed: Option<&super::chat::ChatToolsTurn>,
     ) -> Result<super::chat::ChatToolsTurn>
     where
         F: FnMut(&str, &str, &[super::chat::LlmToolCall]) + Send,
@@ -646,7 +667,7 @@ Call tools to continue, or reply with a complete synthesis when the task is done
         use futures_util::StreamExt;
 
         let url = openai_chat_completions_url(&self.cfg_snapshot().base_url);
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.cfg_snapshot().model,
             "messages": messages,
             "stream": true,
@@ -655,6 +676,7 @@ Call tools to continue, or reply with a complete synthesis when the task is done
             "tools": tools,
             "tool_choice": "auto",
         });
+        apply_think_to_chat_body(&mut body, think_override);
 
         let resp =
             crate::llm::ollama::apply_llm_auth(self.http_stream.post(&url), &self.cfg_snapshot())
@@ -672,9 +694,26 @@ Call tools to continue, or reply with a complete synthesis when the task is done
         }
 
         let mut stream = resp.bytes_stream();
-        let mut content = String::new();
-        let mut reasoning = String::new();
+        let mut content = seed.map(|s| s.content.clone()).unwrap_or_default();
+        let mut reasoning = seed.map(|s| s.reasoning.clone()).unwrap_or_default();
         let mut tool_call_acc: Vec<serde_json::Value> = Vec::new();
+        if let Some(s) = seed {
+            // Re-seed tool call accumulator from parsed calls (best-effort).
+            for (idx, call) in s.tool_calls.iter().enumerate() {
+                tool_call_acc.push(serde_json::json!({
+                    "id": call.id,
+                    "type": "function",
+                    "index": idx,
+                    "function": {
+                        "name": call.name,
+                        "arguments": serde_json::to_string(&call.arguments).unwrap_or_default(),
+                    }
+                }));
+            }
+            let tool_calls = parse_accumulated_openai_tool_calls(&tool_call_acc);
+            on_buffer(&content, &reasoning, &tool_calls);
+        }
+        let mut seeded_pending_restart = seed.is_some();
         let mut line_buf = String::new();
         let idle_timeout = std::time::Duration::from_secs(30);
         let stream_wall_limit = std::time::Duration::from_secs(CHAT_STREAM_WALL_SECS);
@@ -725,6 +764,7 @@ Call tools to continue, or reply with a complete synthesis when the task is done
             let chunk = match chunk_result {
                 Some(Ok(chunk)) => chunk,
                 Some(Err(e)) => {
+                    // Preserve partial accumulation in the error path via caller seed.
                     return Err(CoworkerError::Other(anyhow::anyhow!("llm stream: {e}")));
                 }
                 None => break,
@@ -753,17 +793,30 @@ Call tools to continue, or reply with a complete synthesis when the task is done
                     .and_then(|t| t.as_str())
                 {
                     if !part.is_empty() {
-                        append_stream_text(&mut reasoning, part);
+                        append_stream_text_maybe_restart(
+                            &mut reasoning,
+                            part,
+                            &mut seeded_pending_restart,
+                        );
                         changed = true;
                     }
                 }
                 if let Some(part) = delta.get("content").and_then(|c| c.as_str()) {
                     if !part.is_empty() {
-                        append_stream_text(&mut content, part);
+                        append_stream_text_maybe_restart(
+                            &mut content,
+                            part,
+                            &mut seeded_pending_restart,
+                        );
                         changed = true;
                     }
                 }
                 if let Some(calls) = delta.get("tool_calls").and_then(|a| a.as_array()) {
+                    if seeded_pending_restart {
+                        // Fresh tool_calls from a restarted stream — replace seed.
+                        tool_call_acc.clear();
+                        seeded_pending_restart = false;
+                    }
                     merge_openai_tool_call_deltas(&mut tool_call_acc, calls);
                     changed = true;
                 }
@@ -850,34 +903,62 @@ No preamble or markdown fences.";
     }
 
     /// Rolling summary of older chat turns (think=false).
-    pub async fn summarize_session_history(&self, history_text: &str) -> Result<String> {
-        self.summarize_session_history_with_prompt(history_text, HISTORY_SUMMARY_PROMPT_GENERIC)
-            .await
+    pub async fn summarize_session_history(
+        &self,
+        history_text: &str,
+        batch_tokens: u32,
+    ) -> Result<String> {
+        self.summarize_session_history_with_prompt(
+            history_text,
+            HISTORY_SUMMARY_PROMPT_GENERIC,
+            batch_tokens,
+        )
+        .await
     }
 
     /// Coding chat rolling summary — preserve paths, errors, recent edits.
-    pub async fn summarize_coding_session_history(&self, history_text: &str) -> Result<String> {
-        self.summarize_session_history_with_prompt(history_text, HISTORY_SUMMARY_PROMPT_CODE)
-            .await
+    pub async fn summarize_coding_session_history(
+        &self,
+        history_text: &str,
+        batch_tokens: u32,
+    ) -> Result<String> {
+        self.summarize_session_history_with_prompt(
+            history_text,
+            HISTORY_SUMMARY_PROMPT_CODE,
+            batch_tokens,
+        )
+        .await
     }
 
     /// Ops / MCP triage rolling summary — preserve CI_KIND, verdicts, PR refs.
-    pub async fn summarize_ops_session_history(&self, history_text: &str) -> Result<String> {
-        self.summarize_session_history_with_prompt(history_text, HISTORY_SUMMARY_PROMPT_OPS)
-            .await
+    pub async fn summarize_ops_session_history(
+        &self,
+        history_text: &str,
+        batch_tokens: u32,
+    ) -> Result<String> {
+        self.summarize_session_history_with_prompt(
+            history_text,
+            HISTORY_SUMMARY_PROMPT_OPS,
+            batch_tokens,
+        )
+        .await
     }
 
     async fn summarize_session_history_with_prompt(
         &self,
         history_text: &str,
         system: &str,
+        batch_tokens: u32,
     ) -> Result<String> {
         let user = history_text.chars().take(10_000).collect::<String>();
         if user.trim().is_empty() {
             return Ok(String::new());
         }
         if !self.is_online() {
-            return Ok(crate::agent::context::truncate_reasoning_local(&user, 320));
+            return Ok(crate::agent::context::compact_history_locally(
+                &user,
+                LOCAL_HISTORY_FALLBACK_CHARS,
+            ));
         }
         let _permit = self
             .concurrency
@@ -888,7 +969,13 @@ No preamble or markdown fences.";
             { "role": "system", "content": system },
             { "role": "user", "content": user },
         ]);
-        let limit = self.cfg_snapshot().history_summary_tokens.clamp(128, 400);
+        // Adaptive summary budget: the larger the collapsed batch, the more
+        // tokens the summary may use. Scale with the dropped batch (10% of it,
+        // max 1024) but never below the configured floor (128).
+        let configured = self.cfg_snapshot().history_summary_tokens.clamp(128, 400);
+        let limit = configured
+            .max((batch_tokens / 10).clamp(128, 1024))
+            .min(1024);
         match self
             .chat_plain_messages(&messages, limit, Some(false))
             .await
@@ -896,15 +983,21 @@ No preamble or markdown fences.";
             Ok(summary) if !summary.trim().is_empty() => Ok(summary.trim().to_string()),
             Ok(_) => {
                 tracing::warn!(
-                    "session history summarizer returned empty content; using local truncation"
+                    "session history summarizer returned empty content; using local compaction"
                 );
-                Ok(crate::agent::context::truncate_reasoning_local(&user, 320))
+                Ok(crate::agent::context::compact_history_locally(
+                    &user,
+                    LOCAL_HISTORY_FALLBACK_CHARS,
+                ))
             }
             Err(e) => {
                 tracing::warn!(
-                    "session history summarizer LLM failed ({e}); using local truncation"
+                    "session history summarizer LLM failed ({e}); using local compaction"
                 );
-                Ok(crate::agent::context::truncate_reasoning_local(&user, 320))
+                Ok(crate::agent::context::compact_history_locally(
+                    &user,
+                    LOCAL_HISTORY_FALLBACK_CHARS,
+                ))
             }
         }
     }
@@ -912,7 +1005,7 @@ No preamble or markdown fences.";
     /// Rolling summary of older chat turns (think=false) — ops path.
     #[allow(dead_code)]
     pub async fn summarize_session_history_legacy(&self, history_text: &str) -> Result<String> {
-        self.summarize_session_history(history_text).await
+        self.summarize_session_history(history_text, 0).await
     }
 
     /// Plain-text chat completion — no JSON schema.
@@ -920,10 +1013,10 @@ No preamble or markdown fences.";
         &self,
         messages: &serde_json::Value,
         num_predict: u32,
-        _think: Option<bool>,
+        think: Option<bool>,
     ) -> Result<String> {
         let url = openai_chat_completions_url(&self.cfg_snapshot().base_url);
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.cfg_snapshot().model,
             "messages": messages,
             "stream": false,
@@ -931,6 +1024,7 @@ No preamble or markdown fences.";
             "max_tokens": num_predict,
             "tool_choice": "none",
         });
+        apply_think_to_chat_body(&mut body, think);
         let v = self.post_json_with_retry(&url, &body).await?;
         extract_openai_plain_content(&v)
     }
@@ -1143,6 +1237,11 @@ fn non_empty_chat_fallback(text: &str, field: &str) -> Option<String> {
 
 const CHAT_STREAM_WALL_SECS: u64 = 90;
 
+/// Char budget for offline session-history compaction (head+tail + critical
+/// lines). Much larger than the old 320-char blind cut so offline summarization
+/// preserves file paths, errors, and recent edits.
+const LOCAL_HISTORY_FALLBACK_CHARS: usize = 2_400;
+
 /// Stop streaming when the full wall is hit, or sooner when only reasoning grows.
 pub fn stream_wall_exceeded(
     stream_elapsed: std::time::Duration,
@@ -1178,6 +1277,26 @@ fn append_stream_text(acc: &mut String, part: &str) {
         return;
     }
     acc.push_str(part);
+}
+
+/// Like [`append_stream_text`], but on the first delta after a seeded retry,
+/// detect a full stream restart (new text unrelated to the seed) and replace.
+fn append_stream_text_maybe_restart(acc: &mut String, part: &str, seeded_pending: &mut bool) {
+    if *seeded_pending {
+        *seeded_pending = false;
+        if acc.is_empty()
+            || part.starts_with(acc.as_str())
+            || acc.starts_with(part)
+            || (part.len() >= acc.len() && part.starts_with(acc.as_str()))
+        {
+            append_stream_text(acc, part);
+        } else {
+            acc.clear();
+            acc.push_str(part);
+        }
+        return;
+    }
+    append_stream_text(acc, part);
 }
 
 /// Detect models that loop the same reasoning paragraph without emitting JSON content.
@@ -1350,6 +1469,128 @@ fn is_transient_llm_error(err: &crate::error::CoworkerError) -> bool {
         || msg.contains("request timed out")
         || msg.contains("timeout occurred")
         || (msg.contains("hyper") && msg.contains("error"))
+}
+
+/// Apply an explicit think override to an OpenAI-compatible chat body.
+///
+/// - oMLX / Qwen: `chat_template_kwargs.enable_thinking`
+/// - Ollama-style proxies: top-level `think`
+///
+/// `None` leaves the body unchanged so the server/model default applies.
+pub fn apply_think_to_chat_body(body: &mut serde_json::Value, think: Option<bool>) {
+    let Some(enabled) = think else {
+        return;
+    };
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    obj.insert("think".into(), serde_json::json!(enabled));
+    let kwargs = obj
+        .entry("chat_template_kwargs")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(map) = kwargs.as_object_mut() {
+        map.insert("enable_thinking".into(), serde_json::json!(enabled));
+        if !enabled {
+            map.insert("preserve_thinking".into(), serde_json::json!(false));
+        }
+    }
+}
+
+/// True when the provider rejected the request because the prompt exceeded the
+/// model context window (not a transient network fault).
+pub fn is_context_overflow_llm_error(err: &crate::error::CoworkerError) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("prompt too long")
+        || msg.contains("context_length_exceeded")
+        || msg.contains("context length exceeded")
+        || msg.contains("exceeds max context")
+        || msg.contains("maximum context length")
+        || msg.contains("max context window")
+        || msg.contains("context window is full")
+        || (msg.contains("context window")
+            && (msg.contains("exceed") || msg.contains("too long") || msg.contains("too large")))
+        || (msg.contains("token")
+            && msg.contains("limit")
+            && (msg.contains("exceed") || msg.contains("too long")))
+}
+
+/// True when the model returned no assistant text and no tool_calls (often after
+/// reasoning-only / oversized-context degeneration).
+pub fn is_empty_tools_turn_llm_error(err: &crate::error::CoworkerError) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("empty content and no tool_calls")
+        || msg.contains("llm empty message content")
+        || msg.contains("llm returned empty content")
+}
+
+/// Errors that should trigger force-compact + retry instead of aborting the turn.
+pub fn should_compact_and_retry_llm_error(err: &crate::error::CoworkerError) -> bool {
+    is_context_overflow_llm_error(err) || is_empty_tools_turn_llm_error(err)
+}
+
+/// Parse `N tokens exceeds … M tokens` from a context-overflow error, when present.
+pub fn parse_context_overflow_usage(err: &crate::error::CoworkerError) -> Option<(u32, u32)> {
+    let msg = err.to_string();
+    // "Prompt too long: 63522 tokens exceeds max context window of 60000 tokens"
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(\d+)\s*tokens?\s+exceeds.*?(\d+)\s*tokens?").expect("overflow regex")
+    });
+    let caps = RE.captures(&msg)?;
+    let used = caps.get(1)?.as_str().parse::<u32>().ok()?;
+    let max = caps.get(2)?.as_str().parse::<u32>().ok()?;
+    if used > 0 && max > 0 && used > max {
+        Some((used, max))
+    } else {
+        None
+    }
+}
+
+/// Message-token target after a context-overflow rejection.
+///
+/// Shrinks relative to the current estimated message footprint so a second
+/// request fits under the provider limit even when our estimator undercounted.
+pub fn context_overflow_compact_target(
+    current_message_tokens: u32,
+    attempt: u32,
+    err: &crate::error::CoworkerError,
+) -> u32 {
+    const MIN_MESSAGE_BUDGET: u32 = 2048;
+    let attempt = attempt.max(1);
+    let ratio_pct = match attempt {
+        1 => 70,
+        2 => 50,
+        _ => 35,
+    };
+    let mut target = current_message_tokens
+        .saturating_mul(ratio_pct)
+        .saturating_div(100);
+
+    if let Some((used, max)) = parse_context_overflow_usage(err) {
+        // Scale messages by max/used, then apply extra headroom per attempt.
+        let headroom_pct: u32 = match attempt {
+            1 => 90,
+            2 => 80,
+            _ => 70,
+        };
+        let scaled = (u64::from(current_message_tokens) * u64::from(max) * u64::from(headroom_pct))
+            / (u64::from(used).max(1) * 100);
+        let overflow = used.saturating_sub(max);
+        let safety = (max / 20).max(1_024);
+        let absolute = current_message_tokens.saturating_sub(overflow.saturating_add(safety));
+        target = target.min(scaled as u32).min(absolute);
+    }
+
+    // Always make measurable progress vs the size that just failed.
+    let floor_cut = current_message_tokens
+        .saturating_mul(85)
+        .saturating_div(100);
+    target = target.min(floor_cut).max(MIN_MESSAGE_BUDGET);
+    if target >= current_message_tokens && current_message_tokens > MIN_MESSAGE_BUDGET {
+        target = current_message_tokens
+            .saturating_sub(current_message_tokens / 5)
+            .max(MIN_MESSAGE_BUDGET);
+    }
+    target
 }
 
 /// Remove Gemma / template control tokens (`<|tool_response|>`, `<channel|>`, etc.).
@@ -2230,6 +2471,62 @@ mod tests {
             "llm HTTP 400 Bad Request: This response_format type is unavailable now"
         ));
         assert!(llm_structured_output_unavailable(&err));
+    }
+
+    #[test]
+    fn context_overflow_detects_prompt_too_long() {
+        let msg = concat!(
+            "llm HTTP 400 Bad Request: ",
+            r#"{"error":{"message":"Prompt too long: 63522 tokens exceeds max context window of 60000 tokens","type":"invalid_request_error"}}"#
+        );
+        let err = crate::error::CoworkerError::Other(anyhow::anyhow!("{msg}"));
+        assert!(is_context_overflow_llm_error(&err));
+        assert!(!is_transient_llm_error(&err));
+        assert_eq!(parse_context_overflow_usage(&err), Some((63_522, 60_000)));
+        let target = context_overflow_compact_target(50_000, 1, &err);
+        assert!(target < 50_000);
+        assert!(target >= 2048);
+    }
+
+    #[test]
+    fn context_overflow_detects_openai_style_code() {
+        let err = crate::error::CoworkerError::Other(anyhow::anyhow!(
+            "llm HTTP 400: context_length_exceeded: This model's maximum context length is 8192 tokens"
+        ));
+        assert!(is_context_overflow_llm_error(&err));
+    }
+
+    #[test]
+    fn empty_tools_turn_error_triggers_compact_retry() {
+        let err = crate::error::CoworkerError::Other(anyhow::anyhow!(
+            "llm returned empty content and no tool_calls after 3 attempts"
+        ));
+        assert!(is_empty_tools_turn_llm_error(&err));
+        assert!(should_compact_and_retry_llm_error(&err));
+        assert!(!is_context_overflow_llm_error(&err));
+    }
+
+    #[test]
+    fn apply_think_to_chat_body_sets_omlx_and_ollama_fields() {
+        let mut body = serde_json::json!({
+            "model": "m",
+            "messages": [],
+        });
+        apply_think_to_chat_body(&mut body, Some(false));
+        assert_eq!(body.get("think"), Some(&serde_json::json!(false)));
+        assert_eq!(
+            body.pointer("/chat_template_kwargs/enable_thinking"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
+            body.pointer("/chat_template_kwargs/preserve_thinking"),
+            Some(&serde_json::json!(false))
+        );
+
+        let mut body2 = serde_json::json!({"model": "m"});
+        apply_think_to_chat_body(&mut body2, None);
+        assert!(body2.get("think").is_none());
+        assert!(body2.get("chat_template_kwargs").is_none());
     }
 
     #[test]
