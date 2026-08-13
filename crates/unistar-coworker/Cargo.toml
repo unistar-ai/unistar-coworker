@@ -10,7 +10,7 @@ name = "unistar-coworker"
 path = "src/main.rs"
 
 [features]
-default = ["web-browser"]
+default = []
 web-browser = ["coworker-core/web-browser"]
 embed-web-ui = ["coworker-web/embed-web-ui"]
 

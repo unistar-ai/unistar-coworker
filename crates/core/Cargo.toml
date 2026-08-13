@@ -6,7 +6,7 @@ license.workspace = true
 description = "Core harness for unistar-coworker"
 
 [features]
-default = ["web-browser"]
+default = []
 web-browser = ["dep:chromiumoxide"]
 
 [dependencies]

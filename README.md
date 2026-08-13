@@ -607,7 +607,7 @@ Optional: `UNISTAR_BIN=/path/to/unistar-coworker npm test` if the binary is else
 
 | Feature | Default | Purpose |
 |---------|---------|---------|
-| `web-browser` | on | Headless Chromium for `web_fetch` browser mode (pulls in `chromiumoxide`). Disable with `--no-default-features` for a slimmer build that falls back to HTTP-only `web_fetch`. |
+| `web-browser` | off | Headless Chromium for `web_fetch` browser mode (pulls in `chromiumoxide`). Opt in with `--features web-browser`; default builds fall back to HTTP-only `web_fetch` with a clear error for `browser: true`. |
 | `embed-web-ui` | off | Embed `web-ui/dist/` into the binary at compile time (`include_str!`). Enable for release builds, CI, and `./scripts/package.sh`; omit for faster local `cargo check` / `cargo build` (UI served from disk). |
 
 A vendored `chromiumoxide` patch lives under `vendor/chromiumoxide/` for CDP schema drift resilience.

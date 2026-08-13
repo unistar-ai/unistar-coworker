@@ -193,7 +193,7 @@ fn browser_feature_disabled_error() -> CoworkerError {
     harness_errors::web_fetch_validation_error(
         "WEB_BROWSER_DISABLED",
         "Headless browser fetch is not available in this build (web-browser feature disabled)",
-        "Rebuild with `--features web-browser` (on by default), or omit browser:true and use HTTP fetch",
+        "Rebuild with `--features web-browser` (opt-in since v4.3), or omit browser:true and use HTTP fetch",
     )
 }
 

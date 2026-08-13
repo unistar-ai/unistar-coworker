@@ -71,8 +71,8 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --features embed-web-ui
 
-  # Slim build without headless Chromium (chromiumoxide); default features stay on in release builds.
-  rust-no-default-features:
+  # Opt-in headless Chromium path (chromiumoxide); default builds are HTTP-only.
+  rust-web-browser:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -99,11 +99,11 @@ jobs:
         working-directory: web-ui
         run: npm run build:fast
 
-      - name: cargo check --no-default-features
-        run: cargo check --workspace --no-default-features
+      - name: cargo check --features web-browser
+        run: cargo check --workspace --features unistar-coworker/web-browser
 
-      - name: cargo test --no-default-features
-        run: cargo test --workspace --no-default-features
+      - name: cargo test --features web-browser
+        run: cargo test --workspace --features unistar-coworker/web-browser
 
   web-e2e:
     runs-on: ubuntu-latest
