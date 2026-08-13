@@ -15,7 +15,11 @@ use crate::store::{
 };
 
 pub struct SqliteStore {
-    path: PathBuf,
+    // A single reusable connection (rusqlite Connection is Send but not Sync,
+    // so we guard it with a Mutex and run each op under the lock). Reopening a
+    // connection per call was the previous behavior — with a hot chat loop that
+    // meant a file open + PRAGMA + lock dance on every message write.
+    conn: std::sync::Mutex<rusqlite::Connection>,
 }
 
 #[cfg(test)]
@@ -99,15 +103,20 @@ impl SqliteStore {
             conn.pragma_update(None, "journal_mode", "WAL")?;
         }
         migrate(&conn)?;
-        Ok(Self { path })
+        Ok(Self {
+            conn: std::sync::Mutex::new(conn),
+        })
     }
 
     pub(crate) fn with_conn<F, T>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&Connection) -> Result<T>,
     {
-        let conn = Connection::open(&self.path)?;
-        f(&conn)
+        let guard = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(&guard)
     }
 }
 
@@ -165,6 +174,22 @@ impl Store for SqliteStore {
                     serde_json::to_string(&item)?,
                     "pending",
                 ],
+            )?;
+            Ok(())
+        })
+    }
+
+    async fn import_approval(&self, item: &Approval) -> Result<()> {
+        let item = item.clone();
+        let status = match item.status {
+            ApprovalStatus::Pending => "pending",
+            ApprovalStatus::Approved => "approved",
+            ApprovalStatus::Denied => "denied",
+        };
+        self.with_conn(move |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO approvals (id, payload_json, status) VALUES (?1,?2,?3)",
+                params![item.id.to_string(), serde_json::to_string(&item)?, status,],
             )?;
             Ok(())
         })
@@ -272,6 +297,38 @@ impl Store for SqliteStore {
         })
     }
 
+    async fn list_audit(&self, limit: usize) -> Result<Vec<AuditEntry>> {
+        self.with_conn(move |conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, ts, level, event, message FROM audit_log ORDER BY ts DESC")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?;
+            let mut entries = Vec::new();
+            for row in rows {
+                let (id, ts, level, event, message) = row?;
+                let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&ts) else {
+                    continue;
+                };
+                entries.push(AuditEntry {
+                    id: Uuid::parse_str(&id).unwrap_or_else(|_| uuid::Uuid::nil()),
+                    ts: ts.with_timezone(&Utc),
+                    level,
+                    event,
+                    message,
+                });
+            }
+            entries.truncate(limit);
+            Ok(entries)
+        })
+    }
+
     async fn upsert_backport_queue(&self, item: &BackportQueueItem) -> Result<()> {
         let item = item.clone();
         self.with_conn(move |conn| {
@@ -311,14 +368,19 @@ impl Store for SqliteStore {
             runtime_state: ChatRuntimeState::default(),
             active_leaf_message_id: None,
         };
-        let payload = serde_json::to_string(&session)?;
-        let id = session.id;
+        self.upsert_chat_session(&session).await?;
+        Ok(session)
+    }
+
+    async fn upsert_chat_session(&self, session: &ChatSession) -> Result<()> {
+        let payload = serde_json::to_string(session)?;
+        let id = session.id.to_string();
         self.with_conn(move |conn| {
             conn.execute(
-                "INSERT INTO chat_sessions (id, payload_json) VALUES (?1,?2)",
-                params![id.to_string(), payload],
+                "INSERT OR REPLACE INTO chat_sessions (id, payload_json) VALUES (?1,?2)",
+                params![id, payload],
             )?;
-            Ok(session)
+            Ok(())
         })
     }
 
@@ -536,6 +598,29 @@ impl Store for SqliteStore {
             } else {
                 Ok(None)
             }
+        })
+    }
+
+    async fn list_tool_outputs(&self) -> Result<Vec<(Uuid, String, String)>> {
+        self.with_conn(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT session_id, tool_call_id, body FROM chat_tool_outputs")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (sid, call, body) = row?;
+                let Some(sid) = Uuid::parse_str(&sid).ok() else {
+                    continue;
+                };
+                out.push((sid, call, body));
+            }
+            Ok(out)
         })
     }
 }

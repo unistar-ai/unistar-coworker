@@ -181,6 +181,15 @@ pub(crate) enum StoreCommands {
         /// Preview what would be pruned without deleting anything
         #[arg(long)]
         dry_run: bool,
+        /// Run SQLite VACUUM after deletes (no-op for JSON backend)
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        vacuum: bool,
+        /// Prune decided approval history older than N days
+        #[arg(long, default_value_t = 90)]
+        approval_history_days: u32,
+        /// Remove tool-output files/rows whose chat session no longer exists
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        prune_orphan_tool_outputs: bool,
     },
 }
 
@@ -279,7 +288,7 @@ pub async fn run() -> Result<()> {
             yes,
             timeout,
         }) => {
-            rpc::run_rpc(config, store, session, yes, timeout).await?;
+            rpc::run_rpc(config, config_path, store, session, yes, timeout).await?;
         }
         Some(Commands::Skills { cmd }) => {
             catalog::run_catalog_list("skills", "SKILL.md", cmd).await?;

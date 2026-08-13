@@ -44,10 +44,16 @@ pub(crate) async fn run_store_cmd(config: Config, cmd: StoreCommands) -> Result<
         StoreCommands::Compact {
             audit_days,
             dry_run,
+            vacuum,
+            approval_history_days,
+            prune_orphan_tool_outputs,
         } => {
             let opts = CompactOptions {
                 audit_days,
                 dry_run,
+                vacuum,
+                approval_history_days,
+                prune_orphan_tool_outputs,
             };
             let path = config.storage_path();
             let stats = compact(
@@ -82,14 +88,21 @@ pub(crate) async fn run_store_cmd(config: Config, cmd: StoreCommands) -> Result<
     Ok(())
 }
 
-/// Two-column, colored summary of a store migration (P0-3).
+/// Two-column, colored summary of a store migration.
 pub(crate) fn render_migrate_summary(stats: &store::MigrateStats, tty: bool) -> String {
     table(
         &["category", "count"],
         &[
-            vec!["approvals".into(), stats.approvals.to_string()],
+            vec!["pending approvals".into(), stats.approvals.to_string()],
+            vec![
+                "approval history".into(),
+                stats.approval_history.to_string(),
+            ],
             vec!["backport_items".into(), stats.backport_items.to_string()],
+            vec!["chat_sessions".into(), stats.chat_sessions.to_string()],
             vec!["chat_messages".into(), stats.chat_messages.to_string()],
+            vec!["audit_entries".into(), stats.audit_entries.to_string()],
+            vec!["tool_outputs".into(), stats.tool_outputs.to_string()],
         ],
         tty,
     )
@@ -106,6 +119,8 @@ pub(crate) fn render_compact_summary(
         ("audit files", stats.audit_files_removed),
         ("legacy artifacts", stats.legacy_artifacts_removed),
         ("legacy workflow runs", stats.legacy_workflow_runs_removed),
+        ("approval history", stats.approval_history_removed),
+        ("orphan tool outputs", stats.orphan_tool_outputs_removed),
     ];
     let max = rows.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
     let mut table_rows: Vec<Vec<String>> = Vec::new();
@@ -116,6 +131,9 @@ pub(crate) fn render_compact_summary(
             String::new()
         };
         table_rows.push(vec![label.into(), n.to_string(), bar]);
+    }
+    if stats.vacuum_ran {
+        table_rows.push(vec!["sqlite vacuum".into(), "yes".into(), String::new()]);
     }
     let title = if dry_run { "would remove" } else { "removed" };
     if tty {

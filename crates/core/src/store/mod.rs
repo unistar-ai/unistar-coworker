@@ -21,6 +21,9 @@ use sqlite::SqliteStore;
 #[async_trait]
 pub trait Store: Send + Sync {
     async fn push_approval(&self, item: &Approval) -> Result<()>;
+    /// Insert an approval preserving its final status (used by `store migrate`;
+    /// `push_approval` always creates a pending approval).
+    async fn import_approval(&self, item: &Approval) -> Result<()>;
     async fn get_pending_approval(&self, id: &Uuid) -> Result<Approval>;
     async fn decide_approval(
         &self,
@@ -35,12 +38,16 @@ pub trait Store: Send + Sync {
     async fn list_backport_queue(&self, repo: Option<&str>) -> Result<Vec<BackportQueueItem>>;
 
     async fn append_audit(&self, entry: &AuditEntry) -> Result<()>;
+    /// List audit entries newest-first (used by `store migrate`).
+    async fn list_audit(&self, limit: usize) -> Result<Vec<AuditEntry>>;
 
     async fn create_chat_session(
         &self,
         title: Option<&str>,
         repo_scope: Option<&str>,
     ) -> Result<ChatSession>;
+    /// Insert or replace a chat session preserving its id (used by `store migrate`).
+    async fn upsert_chat_session(&self, session: &ChatSession) -> Result<()>;
     async fn get_chat_session(&self, id: &Uuid) -> Result<Option<ChatSession>>;
     async fn update_chat_session(&self, session: &ChatSession) -> Result<()>;
     async fn delete_chat_session(&self, id: &Uuid) -> Result<()>;
@@ -73,6 +80,10 @@ pub trait Store: Send + Sync {
         session_id: &Uuid,
         tool_call_id: &str,
     ) -> Result<Option<String>>;
+
+    /// Enumerate all spilled tool outputs `(session_id, call_id, body)` —
+    /// used by `store migrate` to move spill blobs between backends.
+    async fn list_tool_outputs(&self) -> Result<Vec<(Uuid, String, String)>>;
 }
 
 pub fn open_store(cfg: &Config) -> Result<Box<dyn Store>> {

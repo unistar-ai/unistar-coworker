@@ -13,6 +13,7 @@ use super::terminal::emit_json;
 
 pub(crate) async fn run_rpc(
     config: Config,
+    config_path: String,
     store: Arc<dyn coworker_core::store::Store>,
     session: Option<uuid::Uuid>,
     yes: bool,
@@ -27,7 +28,7 @@ pub(crate) async fn run_rpc(
     let event_tx = tx.clone();
     let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::new(
         config.clone(),
-        "rpc".into(),
+        config_path,
     )));
     let engine = Arc::new(Engine::new(config, Arc::clone(&store), tx, Arc::clone(&state)).await);
     let mut rx = event_tx.subscribe();

@@ -14,6 +14,25 @@ use crate::store::{
 };
 use async_trait::async_trait;
 
+/// Collapse jsonl rows so the last occurrence of each message id wins, preserving
+/// first-seen order (append-only updates).
+pub(crate) fn collapse_chat_messages_last_wins<I>(rows: I) -> Vec<ChatMessage>
+where
+    I: IntoIterator<Item = ChatMessage>,
+{
+    let mut order: Vec<Uuid> = Vec::new();
+    let mut by_id: HashMap<Uuid, ChatMessage> = HashMap::new();
+    for msg in rows {
+        if by_id.insert(msg.id, msg.clone()).is_none() {
+            order.push(msg.id);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect()
+}
+
 #[derive(Debug)]
 pub struct JsonStore {
     root: PathBuf,
@@ -52,34 +71,23 @@ impl JsonStore {
     }
 
     /// Replace the trailing harness row when the base nudge is unchanged (retry counter only).
+    /// Prefer append + last-wins on read; only rewrite when collapsing a matching trailing harness.
     fn append_or_replace_harness_jsonl(path: &Path, msg: &ChatMessage) -> Result<()> {
-        let mut lines: Vec<String> = if path.exists() {
-            fs::read_to_string(path)?
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(str::to_string)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let new_base = harness_nudge_base(&msg.content);
-        if let Some(last) = lines.last() {
-            if let Ok(prev) = serde_json::from_str::<ChatMessage>(last) {
-                if prev.role == ChatRole::Harness && harness_nudge_base(&prev.content) == new_base {
-                    lines.pop();
+        if path.exists() {
+            let raw = fs::read_to_string(path)?;
+            let last = raw.lines().rev().find(|l| !l.trim().is_empty());
+            if let Some(last) = last {
+                if let Ok(prev) = serde_json::from_str::<ChatMessage>(last) {
+                    if prev.role == ChatRole::Harness
+                        && harness_nudge_base(&prev.content) == harness_nudge_base(&msg.content)
+                    {
+                        // Same nudge base: append updated row; list uses last-wins.
+                        return Self::append_jsonl(path, msg);
+                    }
                 }
             }
         }
-        let mut out = String::new();
-        for line in lines {
-            out.push_str(&line);
-            out.push('\n');
-        }
-        let mut line = serde_json::to_string(msg)?;
-        line.push('\n');
-        out.push_str(&line);
-        fs::write(path, out).map_err(CoworkerError::Io)?;
-        Ok(())
+        Self::append_jsonl(path, msg)
     }
 }
 
@@ -99,6 +107,14 @@ impl Store for JsonStore {
         };
         pending.push(item.clone());
         Self::write_json(&path, &pending)
+    }
+
+    async fn import_approval(&self, item: &Approval) -> Result<()> {
+        if item.status == ApprovalStatus::Pending {
+            self.push_approval(item).await
+        } else {
+            Self::append_jsonl(&self.root.join("approvals/history.jsonl"), item)
+        }
     }
 
     async fn get_pending_approval(&self, id: &Uuid) -> Result<Approval> {
@@ -170,6 +186,29 @@ impl Store for JsonStore {
         Self::append_jsonl(&path, entry)
     }
 
+    async fn list_audit(&self, limit: usize) -> Result<Vec<AuditEntry>> {
+        let dir = self.root.join("audit");
+        if !dir.is_dir() {
+            return Ok(vec![]);
+        }
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|x| x == "jsonl") {
+                if let Ok(raw) = fs::read_to_string(entry.path()) {
+                    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+                        if let Ok(a) = serde_json::from_str::<AuditEntry>(line) {
+                            entries.push(a);
+                        }
+                    }
+                }
+            }
+        }
+        entries.sort_by_key(|a| std::cmp::Reverse(a.ts));
+        entries.truncate(limit);
+        Ok(entries)
+    }
+
     async fn upsert_backport_queue(&self, item: &BackportQueueItem) -> Result<()> {
         let path = self.root.join("backport_queue/items.json");
         let mut items: HashMap<String, BackportQueueItem> = if path.exists() {
@@ -208,12 +247,16 @@ impl Store for JsonStore {
             runtime_state: ChatRuntimeState::default(),
             active_leaf_message_id: None,
         };
+        self.upsert_chat_session(&session).await?;
+        Ok(session)
+    }
+
+    async fn upsert_chat_session(&self, session: &ChatSession) -> Result<()> {
         let path = self
             .root
             .join("chat/sessions")
             .join(format!("{}.json", session.id));
-        Self::write_json(&path, &session)?;
-        Ok(session)
+        Self::write_json(&path, session)
     }
 
     async fn get_chat_session(&self, id: &Uuid) -> Result<Option<ChatSession>> {
@@ -273,36 +316,19 @@ impl Store for JsonStore {
             )));
         }
         let raw = fs::read_to_string(&path)?;
-        let mut found = false;
-        let lines: Vec<String> = raw
-            .lines()
-            .map(|line| {
-                if line.trim().is_empty() {
-                    return line.to_string();
-                }
-                let Ok(prev) = serde_json::from_str::<ChatMessage>(line) else {
-                    return line.to_string();
-                };
-                if prev.id == msg.id {
-                    found = true;
-                    serde_json::to_string(msg).unwrap_or_else(|_| line.to_string())
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect();
+        let found = raw.lines().filter(|l| !l.trim().is_empty()).any(|line| {
+            serde_json::from_str::<ChatMessage>(line)
+                .ok()
+                .is_some_and(|prev| prev.id == msg.id)
+        });
         if !found {
             return Err(CoworkerError::Store(format!(
                 "chat message {} not found",
                 msg.id
             )));
         }
-        let mut out = lines.join("\n");
-        if raw.ends_with('\n') {
-            out.push('\n');
-        }
-        fs::write(&path, out)?;
-        Ok(())
+        // Append update; list_chat_messages applies last-wins by id.
+        Self::append_jsonl(&path, msg)
     }
 
     async fn list_chat_messages(
@@ -318,15 +344,16 @@ impl Store for JsonStore {
             return Ok(vec![]);
         }
         let raw = fs::read_to_string(&path)?;
-        let mut msgs: Vec<ChatMessage> = raw
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
+        let msgs = collapse_chat_messages_last_wins(
+            raw.lines()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| serde_json::from_str(l).ok()),
+        );
         if msgs.len() > limit {
-            msgs = msgs.split_off(msgs.len() - limit);
+            Ok(msgs[msgs.len() - limit..].to_vec())
+        } else {
+            Ok(msgs)
         }
-        Ok(msgs)
     }
 
     async fn truncate_chat_messages_from(
@@ -344,11 +371,11 @@ impl Store for JsonStore {
             )));
         }
         let raw = fs::read_to_string(&path)?;
-        let mut msgs: Vec<ChatMessage> = raw
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
+        let mut msgs = collapse_chat_messages_last_wins(
+            raw.lines()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| serde_json::from_str(l).ok()),
+        );
         let Some(idx) = msgs.iter().position(|m| m.id == from_message_id) else {
             return Err(CoworkerError::Store(format!(
                 "chat message {from_message_id} not found"
@@ -420,6 +447,44 @@ impl Store for JsonStore {
             return Ok(None);
         }
         Ok(Some(fs::read_to_string(abs)?))
+    }
+
+    async fn list_tool_outputs(&self) -> Result<Vec<(Uuid, String, String)>> {
+        use crate::agent::tool_output_spill::TOOL_OUTPUTS_DIR;
+        let dir = self.root.join(TOOL_OUTPUTS_DIR);
+        if !dir.is_dir() {
+            return Ok(vec![]);
+        }
+        let mut out = Vec::new();
+        for session_entry in fs::read_dir(&dir)? {
+            let session_entry = session_entry?;
+            let session_path = session_entry.path();
+            if !session_path.is_dir() {
+                continue;
+            }
+            let Some(session_id) = session_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| Uuid::parse_str(n).ok())
+            else {
+                continue;
+            };
+            for call_entry in fs::read_dir(&session_path)? {
+                let call_entry = call_entry?;
+                let call_path = call_entry.path();
+                let call = call_path
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+                    .unwrap_or_default();
+                if call.is_empty() {
+                    continue;
+                }
+                let body = fs::read_to_string(&call_path)?;
+                out.push((session_id, call, body));
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -515,5 +580,39 @@ mod tests {
 
         let missing = Uuid::new_v4();
         assert!(store.delete_chat_session(&missing).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn update_chat_message_appends_and_list_uses_last_wins() {
+        use crate::store::{ChatMessage, ChatRole};
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonStore::open(dir.path().to_path_buf()).unwrap();
+        let session = store.create_chat_session(Some("upd"), None).await.unwrap();
+        let sid = session.id;
+        let id = Uuid::new_v4();
+        let mut msg = ChatMessage {
+            id,
+            session_id: sid,
+            role: ChatRole::Assistant,
+            content: "v1".into(),
+            ts: Utc::now(),
+            tool_name: None,
+            tool_calls_json: None,
+            tool_call_id: None,
+            reasoning_original: None,
+            parent_message_id: None,
+            branch_index: None,
+        };
+        store.append_chat_message(&msg).await.unwrap();
+        msg.content = "v2".into();
+        store.update_chat_message(&msg).await.unwrap();
+
+        let path = dir.path().join(format!("chat/messages/{sid}.jsonl"));
+        let raw = fs::read_to_string(&path).unwrap();
+        assert_eq!(raw.lines().filter(|l| !l.trim().is_empty()).count(), 2);
+
+        let listed = store.list_chat_messages(&sid, 10).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].content, "v2");
     }
 }
