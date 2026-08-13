@@ -22,18 +22,42 @@ struct CachedMessageEntry {
     source: String,
     format_width: u16,
     lines: Vec<Line<'static>>,
+    finalized_width: u16,
+    finalized_group_tag: u8,
+    finalized_expanded: bool,
+    finalized_lines: Vec<Line<'static>>,
+}
+
+impl CachedMessageEntry {
+    fn new(source: String, format_width: u16, lines: Vec<Line<'static>>) -> Self {
+        Self {
+            source,
+            format_width,
+            lines,
+            finalized_width: 0,
+            finalized_group_tag: 0,
+            finalized_expanded: false,
+            finalized_lines: Vec::new(),
+        }
+    }
 }
 
 struct ChatRenderCache {
     revision: u64,
     width: u16,
     entries: Vec<CachedMessageEntry>,
+    finalized_history_revision: u64,
+    finalized_history_width: u16,
+    finalized_history: Vec<Line<'static>>,
 }
 
 static RENDER_CACHE: Mutex<ChatRenderCache> = Mutex::new(ChatRenderCache {
     revision: 0,
     width: 0,
     entries: Vec::new(),
+    finalized_history_revision: 0,
+    finalized_history_width: 0,
+    finalized_history: Vec::new(),
 });
 
 static STREAMING_MD: LazyLock<Mutex<StreamingMarkdownRenderer>> =
@@ -300,17 +324,9 @@ fn sync_message_entries(
         }
         let lines = theme::format_chat_lines(th, source, Some(content_w));
         if i < entries.len() {
-            entries[i] = CachedMessageEntry {
-                source: source.clone(),
-                format_width: panel_width,
-                lines,
-            };
+            entries[i] = CachedMessageEntry::new(source.clone(), panel_width, lines);
         } else {
-            entries.push(CachedMessageEntry {
-                source: source.clone(),
-                format_width: panel_width,
-                lines,
-            });
+            entries.push(CachedMessageEntry::new(source.clone(), panel_width, lines));
         }
     }
 }
@@ -351,6 +367,31 @@ enum ToolGroupPos {
     First,
     Middle,
     Last,
+}
+
+impl ToolGroupPos {
+    fn cache_tag(self) -> u8 {
+        match self {
+            ToolGroupPos::None => 0,
+            ToolGroupPos::Single => 1,
+            ToolGroupPos::First => 2,
+            ToolGroupPos::Middle => 3,
+            ToolGroupPos::Last => 4,
+        }
+    }
+}
+
+fn entry_finalized_matches(
+    entry: &CachedMessageEntry,
+    panel_width: u16,
+    group_pos: ToolGroupPos,
+    expanded: bool,
+) -> bool {
+    entry.finalized_width == panel_width
+        && entry.format_width == panel_width
+        && !entry.finalized_lines.is_empty()
+        && entry.finalized_group_tag == group_pos.cache_tag()
+        && entry.finalized_expanded == expanded
 }
 
 fn entry_visible_in_history(entries: &[CachedMessageEntry], index: usize) -> bool {
@@ -485,7 +526,7 @@ fn tail_status_lines(th: ThemePalette, state: &AppState, panel_width: u16) -> Ve
 fn compose_history_lines(
     th: ThemePalette,
     state: &AppState,
-    entries: &[CachedMessageEntry],
+    entries: &mut [CachedMessageEntry],
     panel_width: u16,
 ) -> Vec<Line<'static>> {
     if entries.is_empty()
@@ -496,28 +537,46 @@ fn compose_history_lines(
         return welcome_lines(th);
     }
 
+    let pad_style = Style::default().bg(th.panel);
     let mut lines: Vec<Line> = Vec::new();
-    for (i, entry) in entries.iter().enumerate() {
-        if should_skip_reasoning_transcript(entry) {
+    let entry_count = entries.len();
+    for i in 0..entry_count {
+        if should_skip_reasoning_transcript(&entries[i]) {
             continue;
         }
         if should_skip_tool_transcript_echo(entries, i) {
             continue;
         }
         let group_pos = tool_group_pos(entries, i);
-        let composed =
-            apply_tool_group_connector(entry_compose_lines(th, entry, i, state), group_pos);
-        if composed.is_empty() {
+        let expanded = state.chat_expanded_tool_lines.contains(&i);
+        let finalized = if entry_finalized_matches(&entries[i], panel_width, group_pos, expanded) {
+            entries[i].finalized_lines.clone()
+        } else {
+            let composed = apply_tool_group_connector(
+                entry_compose_lines(th, &entries[i], i, state),
+                group_pos,
+            );
+            let fitted = if composed.is_empty() {
+                Vec::new()
+            } else {
+                crate::markdown::finalize_panel_lines(composed, panel_width, pad_style, true)
+            };
+            entries[i].finalized_width = panel_width;
+            entries[i].finalized_group_tag = group_pos.cache_tag();
+            entries[i].finalized_expanded = expanded;
+            entries[i].finalized_lines = fitted.clone();
+            fitted
+        };
+        if finalized.is_empty() {
             continue;
         }
         let skip_gap = matches!(group_pos, ToolGroupPos::Middle | ToolGroupPos::Last);
         if !lines.is_empty() && !skip_gap {
             lines.push(Line::from(""));
         }
-        lines.extend(composed);
+        lines.extend(finalized);
     }
-    let pad_style = Style::default().bg(th.panel);
-    crate::markdown::finalize_panel_lines(lines, panel_width, pad_style, true)
+    lines
 }
 
 const MAX_LIVE_STATUS_ROWS: usize = 12;
@@ -543,13 +602,27 @@ fn compose_live_status_lines(
 fn compose_chat_lines(
     th: ThemePalette,
     state: &AppState,
-    entries: &[CachedMessageEntry],
+    entries: &mut [CachedMessageEntry],
     panel_width: u16,
+    history_cache: &mut (u64, u16, Vec<Line<'static>>),
 ) -> Vec<Line<'static>> {
     if state.chat_streaming.is_none() {
         reset_streaming_markdown_cache();
     }
-    let mut lines = compose_history_lines(th, state, entries, panel_width);
+    let idle = state.chat_streaming.is_none();
+    let mut lines = if idle
+        && history_cache.0 == state.chat_render_revision
+        && history_cache.1 == panel_width
+        && !history_cache.2.is_empty()
+    {
+        history_cache.2.clone()
+    } else {
+        let history = compose_history_lines(th, state, entries, panel_width);
+        if idle {
+            *history_cache = (state.chat_render_revision, panel_width, history.clone());
+        }
+        history
+    };
     let live = compose_live_status_lines(th, state, panel_width);
     if live.is_empty() {
         return lines;
@@ -572,10 +645,19 @@ fn chat_viewport(th: ThemePalette, state: &AppState, width: u16) -> ChatViewport
         sync_message_entries(th, state, &mut cache.entries, width);
         cache.revision = state.chat_render_revision;
         cache.width = width;
+        cache.finalized_history.clear();
+        cache.finalized_history_revision = 0;
     }
-    ChatViewport {
-        lines: compose_chat_lines(th, state, &cache.entries, width),
-    }
+    let mut history_cache = (
+        cache.finalized_history_revision,
+        cache.finalized_history_width,
+        std::mem::take(&mut cache.finalized_history),
+    );
+    let lines = compose_chat_lines(th, state, &mut cache.entries, width, &mut history_cache);
+    cache.finalized_history_revision = history_cache.0;
+    cache.finalized_history_width = history_cache.1;
+    cache.finalized_history = history_cache.2;
+    ChatViewport { lines }
 }
 
 /// Messages : Context width ratio when the context panel is open.
@@ -814,11 +896,11 @@ mod tests {
     fn live_status_does_not_change_history_line_count() {
         let th = ThemePalette::dark();
         let width = 30u16;
-        let entries = vec![CachedMessageEntry {
-            source: "you> hello".into(),
-            format_width: width,
-            lines: theme::format_chat_lines(th, "you> hello", None),
-        }];
+        let mut entries = vec![CachedMessageEntry::new(
+            "you> hello".into(),
+            width,
+            theme::format_chat_lines(th, "you> hello", None),
+        )];
         let config = coworker_core::config::Config::load(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../coworker.example.yaml"
@@ -826,12 +908,12 @@ mod tests {
         .expect("example config");
         let mut state = coworker_core::app::AppState::new(config, "test.yaml".into());
         state.chat_busy = true;
-        let short = compose_history_lines(th, &state, &entries, width);
+        let short = compose_history_lines(th, &state, &mut entries, width);
         state.chat_reasoning = Some("short reasoning".into());
         let _live = compose_live_status_lines(th, &state, width);
         state.chat_reasoning = Some("much longer reasoning text that should only affect live status rows and not the scrollable history line count".into());
         let _live2 = compose_live_status_lines(th, &state, width);
-        let long = compose_history_lines(th, &state, &entries, width);
+        let long = compose_history_lines(th, &state, &mut entries, width);
         assert_eq!(
             short.len(),
             long.len(),
@@ -930,17 +1012,18 @@ mod tests {
             ),
         ];
 
-        let entries = vec![CachedMessageEntry {
-            source: "you> hello".into(),
-            format_width: width,
-            lines: theme::format_chat_lines(th, "you> hello", None),
-        }];
+        let mut entries = vec![CachedMessageEntry::new(
+            "you> hello".into(),
+            width,
+            theme::format_chat_lines(th, "you> hello", None),
+        )];
 
         for (label, setup) in cases {
             let mut state = coworker_core::app::AppState::new(config.clone(), "test.yaml".into());
             setup(&mut state);
-            let rows = compose_chat_lines(th, &state, &entries, width);
-            let history_only = compose_history_lines(th, &state, &entries, width);
+            let mut history_cache = (0u64, width, Vec::new());
+            let rows = compose_chat_lines(th, &state, &mut entries, width, &mut history_cache);
+            let history_only = compose_history_lines(th, &state, &mut entries, width);
             assert!(
                 rows.len() > history_only.len(),
                 "{label}: live status should extend the scrollable transcript"
@@ -1027,11 +1110,11 @@ mod tests {
 
     #[test]
     fn skips_reasoning_transcript_lines() {
-        let entry = CachedMessageEntry {
-            source: "  … reasoning: Checked CI on PR #42".into(),
-            format_width: 0,
-            lines: vec![Line::from("hidden")],
-        };
+        let entry = CachedMessageEntry::new(
+            "  … reasoning: Checked CI on PR #42".into(),
+            0,
+            vec![Line::from("hidden")],
+        );
         assert!(should_skip_reasoning_transcript(&entry));
     }
 
@@ -1053,17 +1136,17 @@ mod tests {
     #[test]
     fn skips_duplicate_tool_transcript_after_tool_row() {
         let entries = vec![
-            CachedMessageEntry {
-                source: "  ✓ pr_list_changed_files(repo=acme/widget, pr_number=19275) (120ms)".into(),
-                format_width: 0,
-                lines: vec![],
-            },
-            CachedMessageEntry {
-                source: "assistant> tool_result(pr_list_changed_files, pr_number=19275):\n1 changed file(s)"
+            CachedMessageEntry::new(
+                "  ✓ pr_list_changed_files(repo=acme/widget, pr_number=19275) (120ms)".into(),
+                0,
+                vec![],
+            ),
+            CachedMessageEntry::new(
+                "assistant> tool_result(pr_list_changed_files, pr_number=19275):\n1 changed file(s)"
                     .into(),
-                format_width: 0,
-                lines: vec![],
-            },
+                0,
+                vec![],
+            ),
         ];
         assert!(should_skip_tool_transcript_echo(&entries, 1));
         assert!(!should_skip_tool_transcript_echo(&entries, 0));
@@ -1197,26 +1280,22 @@ mod tests {
     fn consecutive_tool_rows_group_without_blank_gap() {
         let th = ThemePalette::dark();
         let width = 60u16;
-        let entries = vec![
-            CachedMessageEntry {
-                source: "you> list PRs".into(),
-                format_width: width,
-                lines: theme::format_chat_lines(th, "you> list PRs", None),
-            },
-            CachedMessageEntry {
-                source: "  ✓ pr_list_open(repo=acme/widget)".into(),
-                format_width: width,
-                lines: theme::format_chat_lines(th, "  ✓ pr_list_open(repo=acme/widget)", None),
-            },
-            CachedMessageEntry {
-                source: "  ✓ pr_get_overview(repo=acme/widget, pr=42)".into(),
-                format_width: width,
-                lines: theme::format_chat_lines(
-                    th,
-                    "  ✓ pr_get_overview(repo=acme/widget, pr=42)",
-                    None,
-                ),
-            },
+        let mut entries = vec![
+            CachedMessageEntry::new(
+                "you> list PRs".into(),
+                width,
+                theme::format_chat_lines(th, "you> list PRs", None),
+            ),
+            CachedMessageEntry::new(
+                "  ✓ pr_list_open(repo=acme/widget)".into(),
+                width,
+                theme::format_chat_lines(th, "  ✓ pr_list_open(repo=acme/widget)", None),
+            ),
+            CachedMessageEntry::new(
+                "  ✓ pr_get_overview(repo=acme/widget, pr=42)".into(),
+                width,
+                theme::format_chat_lines(th, "  ✓ pr_get_overview(repo=acme/widget, pr=42)", None),
+            ),
         ];
         let config = coworker_core::config::Config::load(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1224,7 +1303,7 @@ mod tests {
         ))
         .expect("example config");
         let state = coworker_core::app::AppState::new(config, "test.yaml".into());
-        let rows = compose_history_lines(th, &state, &entries, width);
+        let rows = compose_history_lines(th, &state, &mut entries, width);
         let joined: Vec<String> = rows
             .iter()
             .map(|l| {

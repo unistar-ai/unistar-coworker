@@ -272,24 +272,26 @@ async fn handle_chat_key(
     list_state: &mut ListState,
 ) -> Result<bool> {
     match key.code {
-        KeyCode::Char(c @ '0'..='3') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            let snapshot = {
-                let s = state.read().await;
-                (s.chat_input.is_empty(), s.config.chat.enabled)
-            };
-            if !snapshot.0 {
-                let mut s = state.write().await;
-                if !s.chat_busy {
-                    s.chat_input.push(c);
-                }
-            } else {
+        // Bare digits always type into the chat input (a message can legitimately
+        // start with a number, e.g. "3 个建议…"). Tab jump needs Ctrl+0..3 so it
+        // can't swallow the first character of a message.
+        KeyCode::Char(c @ '0'..='3') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let s = state.read().await;
+            let enabled = s.config.chat.enabled;
+            if enabled {
                 match c {
-                    '0' if snapshot.1 => set_tab(state, Tab::Chat, list_state).await,
+                    '0' => set_tab(state, Tab::Chat, list_state).await,
                     '1' => set_tab(state, Tab::Approvals, list_state).await,
                     '2' => set_tab(state, Tab::Logs, list_state).await,
                     '3' => set_tab(state, Tab::Config, list_state).await,
                     _ => {}
                 }
+            }
+        }
+        KeyCode::Char(c @ '0'..='9') => {
+            let mut s = state.write().await;
+            if !s.chat_busy {
+                s.chat_input.push(c);
             }
         }
         KeyCode::Tab => {
@@ -632,7 +634,7 @@ async fn handle_chat_slash_command(
                 "system> **GitHub**: if a tool needs a repo and you have not named one, the agent asks — reply with `owner/repo` or a PR URL.",
             );
             s.push_chat_line(
-                "system> **Tabs**: Tab/BackTab cycle; 0–3 jump; q quit; Ctrl+c quit; ? open Chat; r refresh store; Approvals y/n; Logs / filter; Config R probe",
+                "system> **Tabs**: Tab/BackTab cycle; Ctrl+0–3 jump; q quit; Ctrl+c quit; ? open Chat; r refresh store; Approvals y/n; Logs / filter; Config R probe",
             );
             s.status = "chat help".into();
         }

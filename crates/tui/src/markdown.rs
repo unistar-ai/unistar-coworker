@@ -13,6 +13,7 @@ use super::theme::ThemePalette;
 pub struct StreamingMarkdownRenderer {
     source: String,
     stable_byte_len: usize,
+    stable_max_width: Option<usize>,
     stable_lines: Vec<Line<'static>>,
 }
 
@@ -21,6 +22,7 @@ impl StreamingMarkdownRenderer {
         Self {
             source: String::new(),
             stable_byte_len: 0,
+            stable_max_width: None,
             stable_lines: Vec::new(),
         }
     }
@@ -28,6 +30,7 @@ impl StreamingMarkdownRenderer {
     pub fn clear(&mut self) {
         self.source.clear();
         self.stable_byte_len = 0;
+        self.stable_max_width = None;
         self.stable_lines.clear();
     }
 
@@ -51,7 +54,7 @@ impl StreamingMarkdownRenderer {
         if input != self.source {
             self.source = input.to_string();
             self.refresh_stable(th, base, max_width);
-        } else if self.stable_lines.is_empty() {
+        } else if self.stable_lines.is_empty() || self.stable_max_width != max_width {
             self.refresh_stable(th, base, max_width);
         }
 
@@ -66,21 +69,46 @@ impl StreamingMarkdownRenderer {
 
     fn refresh_stable(&mut self, th: ThemePalette, base: Style, max_width: Option<usize>) {
         let new_stable = stable_line_prefix_byte_len(&self.source);
-        if new_stable == self.stable_byte_len {
+        let width_changed = self.stable_max_width != max_width;
+        if new_stable == self.stable_byte_len && !width_changed {
             return;
         }
+
+        if width_changed
+            || new_stable < self.stable_byte_len
+            || needs_full_stable_reparse(&self.source, self.stable_byte_len, new_stable)
+        {
+            self.stable_byte_len = new_stable;
+            self.stable_max_width = max_width;
+            if new_stable == 0 {
+                self.stable_lines.clear();
+                return;
+            }
+            let prefix = &self.source[..new_stable];
+            self.stable_lines = markdown_to_lines_in_width(th, prefix, base, max_width);
+            return;
+        }
+
+        let delta = &self.source[self.stable_byte_len..new_stable];
+        self.stable_lines
+            .extend(markdown_to_lines_in_width(th, delta, base, max_width));
         self.stable_byte_len = new_stable;
-        if new_stable == 0 {
-            self.stable_lines.clear();
-            return;
-        }
-        let prefix = &self.source[..new_stable];
-        self.stable_lines = markdown_to_lines_in_width(th, prefix, base, max_width);
+        self.stable_max_width = max_width;
     }
 
     #[cfg(test)]
     fn stable_byte_len(&self) -> usize {
         self.stable_byte_len
+    }
+
+    #[cfg(test)]
+    fn stable_line_count(&self) -> usize {
+        self.stable_lines.len()
+    }
+
+    #[cfg(test)]
+    fn stable_max_width(&self) -> Option<usize> {
+        self.stable_max_width
     }
 }
 
@@ -96,6 +124,26 @@ fn stable_line_prefix_byte_len(s: &str) -> usize {
         Some(i) => i + 1,
         None => 0,
     }
+}
+
+/// True when the stable prefix must be fully re-parsed instead of incrementally extended.
+fn needs_full_stable_reparse(source: &str, old_stable: usize, new_stable: usize) -> bool {
+    if old_stable == 0 || new_stable <= old_stable {
+        return false;
+    }
+    let new_prefix = &source[..new_stable];
+    if !fence_count(new_prefix).is_multiple_of(2) {
+        return true;
+    }
+    let old_prefix = &source[..old_stable];
+    if !fence_count(old_prefix).is_multiple_of(2) {
+        return true;
+    }
+    false
+}
+
+fn fence_count(s: &str) -> usize {
+    s.matches("```").count()
 }
 
 /// Render a markdown fragment into styled terminal lines.
@@ -2184,6 +2232,77 @@ open PR(s) in acme/widget (3):\n\
         let joined: String = l2.iter().map(|l| line_text(l)).collect();
         assert!(joined.contains("Hello"));
         assert!(joined.contains("world"));
+    }
+
+    #[test]
+    fn streaming_markdown_incrementally_extends_stable_lines() {
+        let th = dark();
+        let base = Style::default().fg(th.text);
+        let mut renderer = StreamingMarkdownRenderer::new();
+        let first = renderer.render(th, "Alpha line\nBeta line\n", base, None);
+        let stable_after_first = renderer.stable_line_count();
+        assert!(stable_after_first >= 2);
+        let second = renderer.render(th, "Alpha line\nBeta line\nGamma line\n", base, None);
+        assert_eq!(
+            renderer.stable_byte_len(),
+            stable_line_prefix_byte_len("Alpha line\nBeta line\nGamma line\n")
+        );
+        assert!(renderer.stable_line_count() >= stable_after_first);
+        assert_eq!(line_text(&first[0]), line_text(&second[0]));
+        assert!(second.iter().any(|l| line_text(l).contains("Gamma")));
+    }
+
+    #[test]
+    fn streaming_markdown_width_change_reparses_stable_prefix() {
+        let th = dark();
+        let base = Style::default().fg(th.text);
+        let text = "Alpha\nBeta\n";
+        let mut renderer = StreamingMarkdownRenderer::new();
+        renderer.render(th, text, base, Some(20));
+        assert_eq!(renderer.stable_max_width(), Some(20));
+        assert_eq!(renderer.stable_line_count(), 2);
+        renderer.render(th, text, base, Some(40));
+        assert_eq!(renderer.stable_max_width(), Some(40));
+        assert_eq!(
+            renderer.stable_byte_len(),
+            stable_line_prefix_byte_len(text)
+        );
+    }
+
+    #[test]
+    fn needs_full_stable_reparse_detects_open_fence() {
+        let source = "Intro\n```rust\nlet x = 1;\n";
+        let stable = stable_line_prefix_byte_len(source);
+        let intro_stable = stable_line_prefix_byte_len("Intro\n");
+        assert!(needs_full_stable_reparse(source, intro_stable, stable));
+        let closed = "Intro\n```rust\nlet x = 1;\n```\nDone\n";
+        let closed_stable = stable_line_prefix_byte_len(closed);
+        assert!(!needs_full_stable_reparse(
+            closed,
+            stable_line_prefix_byte_len("Intro\n"),
+            closed_stable
+        ));
+    }
+
+    #[test]
+    fn streaming_markdown_open_fence_blocks_incremental_cache() {
+        let th = dark();
+        let base = Style::default().fg(th.text);
+        let mut renderer = StreamingMarkdownRenderer::new();
+        renderer.render(th, "Intro\n", base, None);
+        let stable_intro = renderer.stable_byte_len();
+        renderer.render(th, "Intro\n```rust\nfn main() {}\n", base, None);
+        assert!(
+            renderer.stable_byte_len() > stable_intro,
+            "stable prefix should grow into the open code fence via full reparse"
+        );
+        assert!(needs_full_stable_reparse(
+            "Intro\n```rust\nfn main() {}\n",
+            stable_intro,
+            stable_line_prefix_byte_len("Intro\n```rust\nfn main() {}\n")
+        ));
+        let complete = renderer.render(th, "Intro\n```rust\nfn main() {}\n```\nDone\n", base, None);
+        assert!(complete.iter().any(|l| line_text(l).contains("Done")));
     }
 
     #[test]
