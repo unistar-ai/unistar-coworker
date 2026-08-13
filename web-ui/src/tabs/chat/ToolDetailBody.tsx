@@ -39,6 +39,10 @@ export default function ToolDetailBody({
   const blockArgs = argPairs.filter((p) => preferArgBlock(p.key, p.value));
   const listArgs = argPairs.filter((p) => !preferArgBlock(p.key, p.value));
   const hasArgs = argPairs.length > 0;
+  const questionFromArgs =
+    group.toolName === "ask_user"
+      ? argPairs.find((p) => p.key === "question")?.value ?? null
+      : null;
   const steps = contentSteps(group);
   const running = group.status === "running" || group.status === "pending";
   const hasResult = steps.length > 0;
@@ -120,6 +124,7 @@ export default function ToolDetailBody({
                   step={s}
                   toolName={group.toolName}
                   inline={isProcess}
+                  questionFromArgs={questionFromArgs}
                 />
               ))}
             </div>
@@ -148,10 +153,12 @@ function ToolStepBody({
   step,
   toolName,
   inline,
+  questionFromArgs,
 }: {
   step: ToolStep;
   toolName: string;
   inline: boolean;
+  questionFromArgs?: string | null;
 }) {
   if (step.kind === "done" && step.output) {
     return (
@@ -160,6 +167,7 @@ function ToolStepBody({
         outputKey={`step-${step.index}`}
         toolName={toolName ?? step.name ?? undefined}
         inline={inline}
+        questionFromArgs={questionFromArgs}
       />
     );
   }
@@ -170,6 +178,7 @@ function ToolStepBody({
         outputKey={`step-${step.index}`}
         toolName={toolName}
         inline={inline}
+        questionFromArgs={questionFromArgs}
       />
     );
   }

@@ -99,8 +99,34 @@ describe("partsToDisplaySteps", () => {
       },
     ];
     const steps = partsToDisplaySteps(parts, []);
-    expect(steps[0].title).toBe("向用户提问");
+    expect(steps[0].title).toBe("用户已回答");
     expect(steps[0].subtitle).toBe("unistar/unistar-coworker");
+  });
+
+  it("shows ask_user question while pending", () => {
+    const parts: ChatMessagePart[] = [
+      {
+        id: "t1",
+        kind: "tool",
+        blockKey: "t1",
+        group: {
+          toolName: "ask_user",
+          status: "pending",
+          ms: null,
+          args: "question=Which repo?",
+          steps: [
+            {
+              kind: "start",
+              name: "ask_user",
+              args: "question=Which repo?",
+            },
+          ],
+        },
+      },
+    ];
+    const steps = partsToDisplaySteps(parts, []);
+    expect(steps[0].title).toBe("等待你的回答");
+    expect(steps[0].subtitle).toBe("Which repo?");
   });
 
   it("maps interim assistant text to comment rows, not 执行中", () => {

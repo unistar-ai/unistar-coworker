@@ -74,7 +74,9 @@ export function toolRowTitle(
   if (toolName === "skill_search") return "搜索技能";
   if (toolName === "tool_search") return "搜索工具";
   if (toolName === "ask_user") {
-    return status === "pending" ? "等待你的回答" : "向用户提问";
+    if (status === "pending") return "等待你的回答";
+    if (status === "ok") return "用户已回答";
+    return "向用户提问";
   }
   return label;
 }
@@ -278,7 +280,13 @@ export function pickToolRowSubtitle(group: ToolGroup): string | undefined {
 
   let line: string | null = null;
   if (group.toolName === "ask_user") {
-    line = fromOutput || fromArgs;
+    // Pending: show the question. Answered: show the answer under
+    // title "用户已回答" — never show the answer under "向用户提问".
+    if (group.status === "pending" || group.status === "running") {
+      line = fromArgs || fromOutput;
+    } else {
+      line = fromOutput || fromArgs;
+    }
     if (line) line = line.replace(/^User answered:\s*/i, "").trim();
   } else if (group.status === "running" || group.status === "pending") {
     line = fromArgs || fromResolved || fromOutput;
@@ -531,7 +539,11 @@ export function parseAskUserBody(body: string): {
 } {
   const pending = /awaiting user answer/i.test(body);
   const question = body.match(/Question:\s*(.+?)(?:\n|$)/)?.[1]?.trim();
-  const answer = body.match(/User answered:\s*\n?([\s\S]+)/i)?.[1]?.trim();
+  // Prefer content after the marker; avoid treating a bare "User answered:"
+  // with no payload as an answer.
+  const answerMatch = body.match(/User answered:\s*\n?([\s\S]*)/i);
+  let answer = answerMatch?.[1]?.trim();
+  if (answer === "") answer = undefined;
   const options: string[] = [];
   const optBlock = body.match(/Options:\s*\n([\s\S]*?)(?:\n\n|$)/i)?.[1];
   if (optBlock) {

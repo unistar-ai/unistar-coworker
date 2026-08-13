@@ -7,56 +7,50 @@ import { apiPost } from "../../lib/api";
 import {
   parseApprovalDescription,
   buildApprovalPayloadBlocks,
+  withReviewRawFallback,
 } from "./parser";
 import ApprovalReason from "./ApprovalReason";
 
 export default function ApprovalModal() {
   const dialog = useStore((s) => s.approval_dialog);
+  const dismiss = useStore((s) => s.dismissApprovalDialog);
   if (!dialog) return null;
-  return <ModalInner dialog={dialog} />;
+  return <ModalInner dialog={dialog} onDismiss={dismiss} />;
 }
 
-function ModalInner({ dialog }: { dialog: ApprovalDialog }) {
+function ModalInner({ dialog, onDismiss }: { dialog: ApprovalDialog; onDismiss: () => void }) {
   const parsed = useMemo(
-    () => parseApprovalDescription(dialog.description, dialog.tool_name),
-    [dialog.description, dialog.tool_name],
+    () =>
+      withReviewRawFallback(
+        parseApprovalDescription(dialog.description, dialog.tool_name),
+        dialog.tool_args_json,
+      ),
+    [dialog.description, dialog.tool_name, dialog.tool_args_json],
   );
   const payloadBlocks = useMemo(
     () => buildApprovalPayloadBlocks(dialog.tool_name, dialog.tool_args_json),
     [dialog.tool_name, dialog.tool_args_json],
   );
   const rejectRecommended = parsed.verdict === "REJECT";
+  // Hung-arm display only: the server is the single clock. The Approve button
+  // unlocks only once snapshot `approve_armed` flips true, so a client-side
+  // timer can never race the server's own arm gate.
   const [armMsLeft, setArmMsLeft] = useState<number>(
     Number(dialog.approve_arm_ms_remaining) || 0,
   );
-  const [armed, setArmed] = useState<boolean>(dialog.approve_armed);
   const [denyReason, setDenyReason] = useState("");
+  const armed = dialog.approve_armed;
   const lastIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (lastIdRef.current !== dialog.id) {
       lastIdRef.current = dialog.id;
-      setArmMsLeft(Number(dialog.approve_arm_ms_remaining) || 0);
-      setArmed(dialog.approve_armed);
       setDenyReason("");
     }
-  }, [dialog.id, dialog.approve_armed, dialog.approve_arm_ms_remaining]);
-
-  useEffect(() => {
-    if (armed || armMsLeft <= 0) return;
-    const start = Date.now();
-    const initial = armMsLeft;
-    const tick = setInterval(() => {
-      const elapsed = Date.now() - start;
-      const left = Math.max(0, initial - elapsed);
-      setArmMsLeft(left);
-      if (left <= 0) {
-        setArmed(true);
-        clearInterval(tick);
-      }
-    }, 100);
-    return () => clearInterval(tick);
-  }, [armed, armMsLeft]);
+    // Keep the countdown in sync with arm-poll snapshots (incl. the final
+    // unlock frame where remaining drops to 0 / armed flips true).
+    setArmMsLeft(Number(dialog.approve_arm_ms_remaining) || 0);
+  }, [dialog.id, dialog.approve_arm_ms_remaining]);
 
   const onApprove = () => {
     if (!armed || dialog.deciding) return;
@@ -70,11 +64,14 @@ function ModalInner({ dialog }: { dialog: ApprovalDialog }) {
     });
   };
 
+  // Sub-second arm delay (200ms) — show ms so we don't freeze on "~1s".
   const okLabel = armed
     ? rejectRecommended
       ? "Approve anyway"
       : "Approve"
-    : `Approve (${Math.max(1, Math.ceil(armMsLeft / 50) * 50)}ms)`;
+    : armMsLeft > 0
+      ? `Approve (~${Math.max(1, Math.ceil(armMsLeft / 1000))}s)`
+      : "Approve…";
 
   return (
     <Dialog.Root open>
@@ -82,15 +79,17 @@ function ModalInner({ dialog }: { dialog: ApprovalDialog }) {
         <Dialog.Content
           className="approval-modal"
           onPointerDownOutside={(e) => {
+            // Dismiss without deciding — note the dialog stays pending and can
+            // be resolved in the Approvals tab. Never auto-deny on a misclick.
             if (!dialog.deciding) {
               e.preventDefault();
-              onDeny();
+              onDismiss();
             }
           }}
           onEscapeKeyDown={(e) => {
             if (!dialog.deciding) {
               e.preventDefault();
-              onDeny();
+              onDismiss();
             }
           }}
           aria-describedby={undefined}

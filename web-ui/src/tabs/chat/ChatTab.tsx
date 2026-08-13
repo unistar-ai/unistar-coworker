@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../store/wsStore";
 import { apiPost } from "../../lib/api";
+import { postChatMessage } from "../../lib/chatSend";
+import { useToast } from "../../components/ToastProvider";
 import EmptyState from "../../components/EmptyState";
 import ChatHistory from "./ChatHistory";
 import ContextPanel from "./ContextPanel";
@@ -109,7 +111,9 @@ export default function ChatTab() {
   const composerCompact = useChatUiStore((s) => s.composerCompact);
   const followUpQueue = useChatUiStore((s) => s.followUpQueue);
   const shiftFollowUp = useChatUiStore((s) => s.shiftFollowUp);
-  const clearFollowUpQueue = useChatUiStore((s) => s.clearFollowUpQueue);
+  const prependFollowUp = useChatUiStore((s) => s.prependFollowUp);
+  const hydrateFollowUpForSession = useChatUiStore((s) => s.hydrateFollowUpForSession);
+  const toast = useToast();
   const approvalDialog = useStore((s) => s.approval_dialog);
   const wasBusyRef = useRef(chatBusy);
 
@@ -169,7 +173,15 @@ export default function ChatTab() {
     if (followUpQueue.length === 0) return;
     const next = shiftFollowUp();
     if (next?.text) {
-      void apiPost("/api/chat", { message: next.text });
+      void (async () => {
+        const res = await postChatMessage(next.text);
+        if (!res.ok) {
+          // Never lose a queued message: put it back at the front of the queue
+          // and tell the user, so it retries on the next turn boundary.
+          prependFollowUp(next.text);
+          toast.error(res.error || "发送失败，已重新入队");
+        }
+      })();
     }
   }, [
     chatBusy,
@@ -177,17 +189,15 @@ export default function ChatTab() {
     awaitingUserAnswer,
     followUpQueue.length,
     shiftFollowUp,
+    prependFollowUp,
+    toast,
   ]);
 
-  // Clear queue when session is cleared via chat/clear (lines go empty while idle).
+  // Load per-session follow-up queue when the active session changes.
   const sessionId = useStore((s) => s.chat_session_id);
-  const prevSessionRef = useRef(sessionId);
   useEffect(() => {
-    if (prevSessionRef.current !== sessionId) {
-      prevSessionRef.current = sessionId;
-      clearFollowUpQueue();
-    }
-  }, [sessionId, clearFollowUpQueue]);
+    hydrateFollowUpForSession(sessionId);
+  }, [sessionId, hydrateFollowUpForSession]);
 
   // Local drawer state for the mobile context panel. The server-side
   // chat_context_visible flag drives the desktop column; on mobile we layer a
@@ -567,6 +577,7 @@ export default function ChatTab() {
 function AskUserBanner() {
   const pending = useStore((s) => s.chat_pending_user_question);
   const chatBusy = useStore((s) => s.chat_busy);
+  const toast = useToast();
   const [custom, setCustom] = useState("");
   const [sending, setSending] = useState(false);
   const customRef = useRef<HTMLInputElement>(null);
@@ -585,7 +596,15 @@ function AskUserBanner() {
     const msg = answer.trim();
     if (!msg || sending) return;
     setSending(true);
-    void apiPost("/api/chat", { message: msg }).finally(() => setSending(false));
+    void postChatMessage(msg)
+      .then((res) => {
+        if (!res.ok) {
+          // Restore the answer so it isn't lost on a transient failure.
+          setCustom(answer.trim());
+          toast.error(res.error || "发送失败");
+        }
+      })
+      .finally(() => setSending(false));
     setCustom("");
   };
 
@@ -680,9 +699,12 @@ function ChatInput({ busy, compact }: { busy: boolean; compact: boolean }) {
   const draft = useStore((s) => s.chatDraft);
   const setDraft = useStore((s) => s.setChatDraft);
   const enqueue = useChatUiStore((s) => s.enqueueFollowUp);
+  const prepend = useChatUiStore((s) => s.prependFollowUp);
+  const toast = useToast();
   const taRef = useRef<HTMLTextAreaElement>(null);
   const historyRef = useRef<string[]>([]);
   const historyIdxRef = useRef(-1);
+  const sendingRef = useRef(false);
 
   const pushHistory = (msg: string) => {
     const hist = historyRef.current;
@@ -695,12 +717,25 @@ function ChatInput({ busy, compact }: { busy: boolean; compact: boolean }) {
 
   const sendOrQueue = () => {
     const msg = draft.trim();
-    if (!msg) return;
+    if (!msg || sendingRef.current) return;
     pushHistory(msg);
     if (busy) {
       enqueue(msg);
     } else {
-      void apiPost("/api/chat", { message: msg });
+      sendingRef.current = true;
+      void postChatMessage(msg)
+        .then((res) => {
+          if (!res.ok) {
+            // Never silently lose a message: restore the draft so the user can
+            // retry, and enqueue it as a follow-up for the next turn boundary.
+            setDraft(msg);
+            prepend(msg);
+            toast.error(res.error || "发送失败");
+          }
+        })
+        .finally(() => {
+          sendingRef.current = false;
+        });
     }
     setDraft("");
     if (taRef.current) taRef.current.style.height = "auto";
@@ -711,8 +746,11 @@ function ChatInput({ busy, compact }: { busy: boolean; compact: boolean }) {
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Enter inserts a newline; Shift+Enter sends / queues.
-    if (e.key === "Enter" && e.shiftKey && !e.nativeEvent.isComposing) {
+    // Send: Enter (when enterToSend) or Shift+Enter (when legacy). The other
+    // combination inserts a newline. Matches the TUI by default.
+    const enterSends = useChatUiStore.getState().enterToSend;
+    const sendKey = e.key === "Enter" && (enterSends ? !e.shiftKey : e.shiftKey);
+    if (sendKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       sendOrQueue();
       return;
@@ -763,8 +801,10 @@ function ChatInput({ busy, compact }: { busy: boolean; compact: boolean }) {
           onKeyDown={onKeyDown}
           placeholder={
             busy
-              ? "输入下一条…（Shift+Enter 加入排队）"
-              : "输入消息…（Enter 换行 · Shift+Enter 发送 · /help）"
+              ? "输入下一条…"
+              : useChatUiStore.getState().enterToSend
+                ? "输入消息…（Enter 发送 · Shift+Enter 换行 · /help）"
+                : "输入消息…（Enter 换行 · Shift+Enter 发送 · /help）"
           }
           rows={1}
         />

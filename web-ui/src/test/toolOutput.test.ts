@@ -76,6 +76,14 @@ describe("formatDiffHtml", () => {
     expect(html).toContain(">-</span>removed line");
   });
 
+  it("strips the unified-diff context marker so the gutter is not a double space", () => {
+    const html = formatDiffHtml(" context line\n+added\n-removed");
+    expect(html).toContain("</span>context line");
+    expect(html).not.toContain("</span> context line");
+    expect(html).toContain(">+</span>added");
+    expect(html).toContain(">-</span>removed");
+  });
+
   it("styles hunk headers and file headers distinctly", () => {
     const html = formatDiffHtml(
       "diff --git a/foo b/foo\n--- a/foo\n+++ b/foo\n@@ -1 +1 @@",

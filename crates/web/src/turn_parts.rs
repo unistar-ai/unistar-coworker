@@ -148,8 +148,12 @@ fn is_interim_assistant(slice: &[String], idx: usize) -> bool {
         if l.starts_with("you> ") || l.starts_with("error> ") {
             return false;
         }
+        // Streaming + tool-call carrier often emit two consecutive `assistant>`
+        // lines with the same prose. Keep scanning so a following tool row still
+        // marks the current line as interim (otherwise ask_user after a duplicate
+        // carrier is dropped from history process parts).
         if l.starts_with("assistant> ") {
-            return false;
+            continue;
         }
         // Followed by tool/reasoning activity → interim prose inside the process.
         return l.starts_with("  ");
@@ -635,6 +639,36 @@ storage: { backend: json, path: ./data }
         assert!(hist.get("4").is_none()); // in-flight skipped
         let live = build_chat_turn_parts(&app).expect("live");
         assert_eq!(live[0]["kind"], "tool");
+    }
+
+    #[test]
+    fn history_keeps_ask_user_after_duplicate_assistant_carrier() {
+        let mut app = test_app();
+        app.chat_busy = false;
+        app.push_chat_line("you> Help me write a slack message");
+        app.push_chat_line("  … reasoning: plan");
+        app.record_chat_tool_output(1, "thinking about the PR".into());
+        // Streamed assistant prose (no tool_calls) then the tool-call carrier
+        // with the same text — this used to end process parts early.
+        app.push_chat_line("assistant> I have the PR details ready. To post…");
+        app.push_chat_line("assistant> I have the PR details ready. To post…");
+        app.push_chat_line("  → ask_user(question=Which Slack channel?)");
+        app.record_chat_tool_args(4, r#"{"question":"Which Slack channel?"}"#.into());
+        app.push_chat_line("  ✓ ask_user(question=Which Slack channel?)");
+        app.record_chat_tool_output(
+            5,
+            "tool_result(ask_user):\nargs: {\"question\":\"Which Slack channel?\"}\n\nQuestion: Which Slack channel?\n\nUser answered:\nDO-NOT-POST.".into(),
+        );
+        app.push_chat_line("assistant> Got it — here's a draft.");
+
+        let hist = build_history_turn_parts(&app);
+        let parts = hist.get("0").expect("turn 0").as_array().expect("arr");
+        assert!(
+            parts
+                .iter()
+                .any(|p| { p["kind"] == "tool" && p["group"]["toolName"] == "ask_user" }),
+            "ask_user must remain in history process parts: {parts:?}"
+        );
     }
 
     #[test]

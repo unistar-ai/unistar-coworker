@@ -4,10 +4,13 @@ import type { ContextToolFocus } from "../tabs/chat/contextFocus";
 import { toolNamesMatch } from "../tabs/chat/contextFocus";
 import {
   enqueueFollowUp,
+  loadFollowUpQueue,
   moveFollowUp,
+  prependFollowUp,
   promoteFollowUp,
   removeFollowUp,
   reorderFollowUp,
+  saveFollowUpQueue,
   shiftFollowUp,
   type FollowUpItem,
 } from "../tabs/chat/followUpQueue";
@@ -22,6 +25,7 @@ const USER_STYLE_KEY = "chat.userMessageStyle";
 const TOOL_MD_KEY = "chat.toolMarkdown";
 const COMPACT_TRANSCRIPT_KEY = "chat.desktopCompactTranscript";
 const SHOW_REASONING_KEY = "chat.showReasoning";
+const ENTER_TO_SEND_KEY = "chat.enterToSend";
 
 function loadUserMessageStyle(): UserMessageStyle {
   try {
@@ -31,6 +35,19 @@ function loadUserMessageStyle(): UserMessageStyle {
     /* localStorage unavailable */
   }
   return "plain";
+}
+
+function loadEnterToSend(): boolean {
+  // Default ON so Web matches the TUI and mainstream chat apps: Enter sends,
+  // Shift+Enter inserts a newline. Users can flip it back in Config.
+  try {
+    const v = localStorage.getItem(ENTER_TO_SEND_KEY);
+    if (v === "0" || v === "false") return false;
+    if (v === "1" || v === "true") return true;
+  } catch {
+    /* localStorage unavailable */
+  }
+  return true;
 }
 
 function loadToolMarkdown(): boolean {
@@ -79,8 +96,12 @@ export const useChatUiStore = create<{
   showReasoning: boolean;
   /** Composer collapses secondary chrome while scrolled (yahu compact). */
   composerCompact: boolean;
-  /** In-memory follow-up queue for the active session (not persisted). */
+  /** Enter sends / Shift+Enter newline (matches TUI). Default ON. */
+  enterToSend: boolean;
+  /** In-memory follow-up queue for the active session (persisted per session). */
   followUpQueue: FollowUpItem[];
+  /** Session id backing `followUpQueue` persistence. */
+  followUpSessionId: string | null;
   openContextForTool: (focus: ContextToolFocus) => void;
   clearContextFocus: () => void;
   setUserMessageStyle: (style: UserMessageStyle) => void;
@@ -92,14 +113,29 @@ export const useChatUiStore = create<{
   setShowReasoning: (enabled: boolean) => void;
   toggleShowReasoning: () => void;
   setComposerCompact: (compact: boolean) => void;
+  setEnterToSend: (enabled: boolean) => void;
+  toggleEnterToSend: () => void;
   enqueueFollowUp: (text: string) => void;
+  prependFollowUp: (text: string) => void;
   removeFollowUp: (id: string) => void;
   moveFollowUp: (id: string, direction: -1 | 1) => void;
   promoteFollowUp: (id: string) => void;
   reorderFollowUp: (fromIndex: number, toIndex: number) => void;
   shiftFollowUp: () => FollowUpItem | null;
   clearFollowUpQueue: () => void;
-}>((set, get) => ({
+  hydrateFollowUpForSession: (sessionId: string | null) => void;
+}>((set, get) => {
+  const persistFollowUp = (sessionId: string | null, queue: FollowUpItem[]) => {
+    if (!sessionId) return;
+    saveFollowUpQueue(sessionId, queue);
+  };
+
+  const setFollowUpQueue = (sessionId: string | null, queue: FollowUpItem[]) => {
+    set({ followUpQueue: queue, followUpSessionId: sessionId });
+    persistFollowUp(sessionId, queue);
+  };
+
+  return {
   contextFocus: null,
   contextFocusSeq: 0,
   userMessageStyle: loadUserMessageStyle(),
@@ -107,7 +143,9 @@ export const useChatUiStore = create<{
   desktopCompactTranscript: loadDesktopCompactTranscript(),
   showReasoning: loadShowReasoning(),
   composerCompact: false,
+  enterToSend: loadEnterToSend(),
   followUpQueue: [],
+  followUpSessionId: null,
   openContextForTool: (focus) => {
     void apiPost("/api/chat/context", { visible: true });
     set((s) => ({
@@ -165,22 +203,69 @@ export const useChatUiStore = create<{
     if (get().composerCompact === compact) return;
     set({ composerCompact: compact });
   },
+  setEnterToSend: (enabled) => {
+    try {
+      localStorage.setItem(ENTER_TO_SEND_KEY, enabled ? "1" : "0");
+    } catch {
+      /* localStorage unavailable */
+    }
+    set({ enterToSend: enabled });
+  },
+  toggleEnterToSend: () => {
+    get().setEnterToSend(!get().enterToSend);
+  },
   enqueueFollowUp: (text) =>
-    set((s) => ({ followUpQueue: enqueueFollowUp(s.followUpQueue, text) })),
+    set((s) => {
+      const queue = enqueueFollowUp(s.followUpQueue, text);
+      persistFollowUp(s.followUpSessionId, queue);
+      return { followUpQueue: queue };
+    }),
+  prependFollowUp: (text) =>
+    set((s) => {
+      const queue = prependFollowUp(s.followUpQueue, text);
+      persistFollowUp(s.followUpSessionId, queue);
+      return { followUpQueue: queue };
+    }),
   removeFollowUp: (id) =>
-    set((s) => ({ followUpQueue: removeFollowUp(s.followUpQueue, id) })),
+    set((s) => {
+      const queue = removeFollowUp(s.followUpQueue, id);
+      persistFollowUp(s.followUpSessionId, queue);
+      return { followUpQueue: queue };
+    }),
   moveFollowUp: (id, direction) =>
-    set((s) => ({ followUpQueue: moveFollowUp(s.followUpQueue, id, direction) })),
+    set((s) => {
+      const queue = moveFollowUp(s.followUpQueue, id, direction);
+      persistFollowUp(s.followUpSessionId, queue);
+      return { followUpQueue: queue };
+    }),
   promoteFollowUp: (id) =>
-    set((s) => ({ followUpQueue: promoteFollowUp(s.followUpQueue, id) })),
+    set((s) => {
+      const queue = promoteFollowUp(s.followUpQueue, id);
+      persistFollowUp(s.followUpSessionId, queue);
+      return { followUpQueue: queue };
+    }),
   reorderFollowUp: (fromIndex, toIndex) =>
-    set((s) => ({
-      followUpQueue: reorderFollowUp(s.followUpQueue, fromIndex, toIndex),
-    })),
+    set((s) => {
+      const queue = reorderFollowUp(s.followUpQueue, fromIndex, toIndex);
+      persistFollowUp(s.followUpSessionId, queue);
+      return { followUpQueue: queue };
+    }),
   shiftFollowUp: () => {
-    const { next, rest } = shiftFollowUp(get().followUpQueue);
-    set({ followUpQueue: rest });
+    const { followUpSessionId, followUpQueue } = get();
+    const { next, rest } = shiftFollowUp(followUpQueue);
+    setFollowUpQueue(followUpSessionId, rest);
     return next;
   },
-  clearFollowUpQueue: () => set({ followUpQueue: [] }),
-}));
+  clearFollowUpQueue: () => {
+    const sessionId = get().followUpSessionId;
+    setFollowUpQueue(sessionId, []);
+  },
+  hydrateFollowUpForSession: (sessionId) => {
+    if (!sessionId) {
+      set({ followUpQueue: [], followUpSessionId: null });
+      return;
+    }
+    setFollowUpQueue(sessionId, loadFollowUpQueue(sessionId));
+  },
+  };
+});

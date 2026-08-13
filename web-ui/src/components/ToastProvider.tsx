@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import * as Toast from "@radix-ui/react-toast";
 import { AlertCircle, CheckCircle2, X } from "lucide-react";
 
@@ -43,10 +43,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const ctx: ToastContextValue = {
-    error: (msg) => push("error", msg),
-    success: (msg) => push("success", msg),
-  };
+  const ctx: ToastContextValue = useMemo(
+    () => ({
+      error: (msg) => push("error", msg),
+      success: (msg) => push("success", msg),
+    }),
+    [push],
+  );
 
   return (
     <Toast.Provider swipeDirection="right" duration={4000}>

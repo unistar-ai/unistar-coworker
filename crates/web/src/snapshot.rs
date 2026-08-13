@@ -284,6 +284,7 @@ pub fn build_snapshot_from(s: &AppState) -> WebSnapshot {
                     "last_error": server.last_error,
                     "last_rpc_ms": server.last_rpc_ms,
                     "prefix": server.prefix,
+                    "last_stderr": server.last_stderr,
                 })
             })
             .collect(),
@@ -616,6 +617,7 @@ storage: {{ backend: json, path: ./data }}
             last_error: None,
             last_rpc_ms: Some(42),
             prefix: "slack_".into(),
+            last_stderr: None,
         }];
         let snap = build_snapshot_from(&app);
         assert_eq!(snap.mcp_servers.len(), 1);

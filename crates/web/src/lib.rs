@@ -206,6 +206,9 @@ fn spawn_event_loop(
         live_poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut live_dirty = false;
         let mut chat_dirty = false;
+        // Track prior arm-wait so we emit one final snapshot when Approve
+        // unlocks; otherwise the client never sees approve_armed=true.
+        let mut was_waiting_arm = false;
         loop {
             tokio::select! {
                 ev = events_rx.recv() => {
@@ -250,11 +253,12 @@ fn spawn_event_loop(
                             .as_ref()
                             .is_some_and(|d| !d.deciding && !d.approve_armed())
                     };
-                    if waiting_arm {
+                    if waiting_arm || was_waiting_arm {
                         live_dirty = false;
                         chat_dirty = false;
                         publish_snapshot(&state, &snap_tx).await;
                     }
+                    was_waiting_arm = waiting_arm;
                 }
             }
         }
@@ -817,6 +821,7 @@ async fn api_health(State(rt): State<Arc<WebRuntime>>) -> Json<HealthResponse> {
                 "last_error": server.last_error,
                 "last_rpc_ms": server.last_rpc_ms,
                 "prefix": server.prefix,
+                "last_stderr": server.last_stderr,
             })
         })
         .collect();
@@ -865,11 +870,31 @@ async fn handle_socket(socket: WebSocket, rt: Arc<WebRuntime>) {
                             break;
                         }
                     }
+                    Some(Ok(Message::Text(t))) => {
+                        // App-level heartbeat: client sends `{"type":"ping"}`;
+                        // echo `{"type":"pong"}` so the client can detect silent
+                        // link drops (laptop sleep / NAT timeout) and reconnect.
+                        if is_heartbeat_ping(t.as_ref())
+                            && sender
+                                .send(Message::Text("{\"type\":\"pong\"}".into()))
+                                .await
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
                     _ => {}
                 }
             }
         }
     }
+}
+
+fn is_heartbeat_ping(text: &str) -> bool {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        return v.get("type").and_then(|t| t.as_str()) == Some("ping");
+    }
+    false
 }
 
 #[cfg(test)]

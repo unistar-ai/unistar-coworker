@@ -3,6 +3,7 @@ import {
   canDrainFollowUp,
   enqueueFollowUp,
   moveFollowUp,
+  prependFollowUp,
   promoteFollowUp,
   removeFollowUp,
   reorderFollowUp,
@@ -56,6 +57,19 @@ describe("followUpQueue", () => {
     expect(next?.text).toBe("a");
     expect(texts(rest)).toEqual(["b"]);
     expect(shiftFollowUp([]).next).toBeNull();
+  });
+
+  it("prepends re-queued items to the front (send-failure restore)", () => {
+    // A drained item that failed to send should go back to the front so it is
+    // retried before anything already waiting.
+    let q = enqueueFollowUp([], "a");
+    q = enqueueFollowUp(q, "b");
+    const { rest } = shiftFollowUp(q);
+    q = prependFollowUp(rest, "failed-msg");
+    expect(texts(q)).toEqual(["failed-msg", "b"]);
+    // Ignore empty / whitespace.
+    q = prependFollowUp(q, "   ");
+    expect(texts(q)).toEqual(["failed-msg", "b"]);
   });
 
   it("blocks drain while busy / approval / ask_user", () => {

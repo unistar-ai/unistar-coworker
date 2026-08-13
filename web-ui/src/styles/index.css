@@ -2355,11 +2355,6 @@ html.theme-transition * {
   font-weight: 600;
   color: var(--text);
 }
-.prose-chat.prose-turn code {
-  font-size: 0.86em;
-  padding: 0.14rem 0.42rem;
-  border-radius: 5px;
-}
 .prose-chat.prose-turn .md-code-block {
   margin: 0.85rem 0;
   border-radius: 10px;
@@ -2368,6 +2363,14 @@ html.theme-transition * {
   font-size: 13px;
   line-height: 1.62;
   padding: 0.9rem 1.05rem;
+}
+/* Keep the pre-fix turn code size (was coming from the broad `code` rule)
+ * without bringing back its horizontal padding. */
+.prose-chat.prose-turn pre code {
+  font-size: 0.86em;
+  padding: 0;
+  border: none;
+  background: none;
 }
 .prose-chat.prose-turn blockquote {
   margin: 0.85rem 0;
@@ -2412,8 +2415,12 @@ html.theme-transition * {
   color: color-mix(in srgb, var(--text) 78%, var(--muted));
   background: color-mix(in srgb, var(--table-stripe) 80%, transparent);
 }
+/* Inline code only — must not target `pre code` or the horizontal padding
+ * shows up as a leading space on every line of fenced/indented code blocks. */
 .prose-chat.prose-turn :not(pre) > code {
   font-size: 0.84em;
+  padding: 0.14rem 0.42rem;
+  border-radius: 5px;
 }
 
 /* Agent turn */
@@ -7182,6 +7189,21 @@ html.theme-transition * {
 }
 .config-shortcut-desc {
   color: var(--muted);
+}
+.config-option-row {
+  margin-top: 0.4rem;
+}
+.config-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 11px;
+  color: var(--text);
+  cursor: pointer;
+}
+.config-toggle input[type="checkbox"] {
+  accent-color: var(--accent, var(--primary));
+  cursor: pointer;
 }
 
 /* —— Scrollbar —— */

@@ -468,6 +468,28 @@ describe("buildChatBlocks", () => {
     expect(blocks[1].type).toBe("message");
     expect(blocks[1].message?.role).toBe("assistant");
   });
+
+  it("keeps ask_user after duplicate assistant tool-call carrier lines", () => {
+    const lines = [
+      "you> Help me write a slack message",
+      "  … reasoning: plan",
+      "assistant> I have the PR details ready. To post…",
+      "assistant> I have the PR details ready. To post…",
+      "  → ask_user(question=Which channel?)",
+      "  ✓ ask_user(question=Which channel?)",
+      "assistant> Got it — here's a draft.",
+    ];
+    const outputs = {
+      "5": `tool_result(ask_user):\nargs: {"question":"Which channel?"}\n\nUser answered:\nDO-NOT-POST.`,
+    };
+    const blocks = buildChatBlocks(lines, outputs);
+    const turns = groupIntoTurns(blocks);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].type).toBe("turn");
+    if (turns[0].type !== "turn") return;
+    const tools = turns[0].turn.process.filter((b) => b.type === "tool-group");
+    expect(tools.some((b) => b.group?.toolName === "ask_user")).toBe(true);
+  });
 });
 
 describe("groupIntoTurns", () => {

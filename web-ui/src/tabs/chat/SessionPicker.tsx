@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Search, Trash2 } from "lucide-react";
+import { useChatUiStore } from "../../store/chatUiStore";
 import { useToast } from "../../components/ToastProvider";
 import { apiDelete, apiFetch, apiPost } from "../../lib/api";
 import { useStore } from "../../store/wsStore";
@@ -16,6 +17,7 @@ interface SessionItem {
 export default function SessionPicker() {
   const sessionId = useStore((s) => s.chat_session_id);
   const chatBusy = useStore((s) => s.chat_busy);
+  const followUpQueue = useChatUiStore((s) => s.followUpQueue);
   const toast = useToast();
   const [sessions, setSessions] = useState<SessionItem[] | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -95,6 +97,15 @@ export default function SessionPicker() {
 
   const pick = (id: string | "new") => {
     if (chatBusy || deleting) return;
+    if (
+      id !== sessionId &&
+      followUpQueue.length > 0 &&
+      !window.confirm(
+        `This session has ${followUpQueue.length} queued follow-up message(s). Switch anyway?`,
+      )
+    ) {
+      return;
+    }
     setMenuOpen(false);
     setPendingDeleteId(null);
     setSearch("");

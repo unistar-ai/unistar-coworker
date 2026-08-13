@@ -25,7 +25,6 @@ export default function App() {
   const wsRef = useRef<WsConnection | null>(null);
   const fetchStateRef = useRef<() => Promise<void>>(async () => {});
 
-  // fetchState is stable via ref so the effect doesn't re-run.
   const fetchState = useCallback(async () => {
     const res = await apiFetch<WebSnapshot>("/api/state");
     if (res.ok && res.data) {
@@ -65,13 +64,17 @@ export default function App() {
     // Also fetch initial state in parallel (WS sends a snapshot on connect,
     // but this covers the race where the WS snapshot arrives before we're
     // subscribed, and surfaces 401/network errors immediately).
-    void fetchState();
+    void fetchStateRef.current();
 
     return () => {
       ws.close();
       wsRef.current = null;
     };
-  }, [applyWsMessage, applySnapshot, setConnection, fetchState]);
+    // The WS effect identity must be stable for the lifetime of the app —
+    // re-running it tears down + reconnects the socket. read fetchState via
+    // the ref above so toasts/snapshot flips never restart the connection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyWsMessage, applySnapshot, setConnection]);
 
   const retry = useCallback(() => {
     setStatusError(null);

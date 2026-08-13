@@ -6,6 +6,7 @@ import {
   approvalKindToToolName,
   buildApprovalPayloadBlocks,
   parseApprovalDescription,
+  withReviewRawFallback,
   type ParsedApprovalDescription,
 } from "./parser";
 import ApprovalReason from "./ApprovalReason";
@@ -244,7 +245,10 @@ function HistoryDetail({ selectedId }: { selectedId: string | null }) {
 
 function HistoryItemBody({ item }: { item: HistoryItem }) {
   const toolName = approvalKindToToolName(item.kind);
-  const parsed = parseApprovalDescription(item.description, toolName);
+  const parsed = withReviewRawFallback(
+    parseApprovalDescription(item.description, toolName),
+    item.comment_body,
+  );
   const status = item.status.replace(/^ApprovalStatus::/, "").toLowerCase();
   const when = formatApprovalWhen(item.decided_at || item.created_at);
   const payloadBlocks = buildApprovalPayloadBlocks(toolName, item.comment_body);
@@ -278,13 +282,16 @@ function ApprovalCard({
   chatPending: { id: string; session_id: string; tool_name: string; tool_args_json: string } | null;
 }) {
   const toolName = approvalKindToToolName(row.kind);
-  const parsed = parseApprovalDescription(row.description, toolName);
-  const rejectRecommended = parsed.verdict === "REJECT";
-  const [denyReason, setDenyReason] = useState("");
   const toolArgsJson =
     chatPending && chatPending.id === row.id
       ? chatPending.tool_args_json
       : row.comment_body;
+  const parsed = withReviewRawFallback(
+    parseApprovalDescription(row.description, toolName),
+    toolArgsJson,
+  );
+  const rejectRecommended = parsed.verdict === "REJECT";
+  const [denyReason, setDenyReason] = useState("");
   const payloadBlocks = buildApprovalPayloadBlocks(toolName, toolArgsJson);
   const metaParts: string[] = [];
   if (row.repo) metaParts.push(row.repo);

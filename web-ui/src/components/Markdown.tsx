@@ -48,10 +48,17 @@ function wrapTextTag(
 
 function buildComponents(highlightQuery?: string): Components {
   return {
+    // CodeBlock already renders its own <pre>; drop react-markdown's wrapper
+    // so .prose-chat pre padding is not applied twice (looks like a leading space).
+    pre({ children }) {
+      return <>{children}</>;
+    },
     code(props) {
       const { className, children, node, ...rest } = props;
       const match = /language-(\w+)/.exec(className || "");
-      const text = String(children);
+      // react-markdown appends a trailing newline to fenced code; strip it so
+      // the block doesn't gain a blank final line.
+      const text = String(children).replace(/\n$/, "");
       if (match) {
         return <CodeBlock code={text} lang={match[1]} />;
       }

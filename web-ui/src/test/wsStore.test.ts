@@ -214,4 +214,38 @@ describe("wsStore", () => {
     useStore.getState().setConnection(true, 0);
     expect(useStore.getState().connected).toBe(true);
   });
+
+  describe("dialog dismissal", () => {
+    const dialogA = { id: "a", tool_name: "x", description: "d", tool_args_json: "{}", choice: "deny", deciding: false, approve_armed: false, approve_arm_ms_remaining: 3000 };
+    const dialogB = { ...dialogA, id: "b" };
+
+    it("dismiss hides the dialog and keeps it hidden for the same id", () => {
+      useStore.getState().applySnapshot(snap({ approval_dialog: dialogA, chat_pending_approval: { id: "a", session_id: "s", tool_name: "x", tool_args_json: "{}" } }));
+      expect(useStore.getState().approval_dialog?.id).toBe("a");
+
+      useStore.getState().dismissApprovalDialog();
+      expect(useStore.getState().approval_dialog).toBeNull();
+
+      // Server keeps pushing the same dialog on the next chat patch — must stay hidden.
+      useStore.getState().applyWsMessage(chatPatch({ approval_dialog: dialogA }));
+      expect(useStore.getState().approval_dialog).toBeNull();
+    });
+
+    it("a different dialog id re-shows the modal and resets dismissal", () => {
+      useStore.getState().applySnapshot(snap({ approval_dialog: dialogA }));
+      useStore.getState().dismissApprovalDialog();
+      expect(useStore.getState().approval_dialog).toBeNull();
+
+      useStore.getState().applyWsMessage(chatPatch({ approval_dialog: dialogB }));
+      expect(useStore.getState().approval_dialog?.id).toBe("b");
+    });
+
+    it("approval_dialog clears when server moves on and resets dismissal", () => {
+      useStore.getState().applySnapshot(snap({ approval_dialog: dialogA }));
+      useStore.getState().dismissApprovalDialog();
+      useStore.getState().applyWsMessage(chatPatch({ approval_dialog: null }));
+      expect(useStore.getState().approval_dialog).toBeNull();
+      expect(useStore.getState().dismissedApprovalId).toBeNull();
+    });
+  });
 });

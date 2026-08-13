@@ -433,32 +433,24 @@ function isToolStepLine(line: string): boolean {
   );
 }
 
-function peekSignificantLine(lines: string[], fromIndex: number, direction: number): string | null {
-  for (
-    let i = fromIndex + direction;
-    direction < 0 ? i >= 0 : i < lines.length;
-    i += direction
-  ) {
-    const line = lines[i];
-    if (!line.trim()) continue;
-    return line;
-  }
-  return null;
-}
-
 /** Short assistant narration between tool calls in the same turn (not the final reply). */
 function isInterimAssistantInToolRun(lines: string[], index: number): boolean {
   const line = lines[index];
   if (!line.startsWith("assistant> ")) return false;
   const body = line.slice(11).trim();
-  if (!body || body.length > 800 || body.startsWith("{")) return false;
+  // Empty body is common for tool-call carriers — still interim when tools follow.
+  if (body.length > 800 || body.startsWith("{")) return false;
   if (/^tool_result\(/i.test(body)) return false;
-  const prev = peekSignificantLine(lines, index, -1);
-  if (!prev || !isToolTranscriptLine(prev)) return false;
-  const next = peekSignificantLine(lines, index, 1);
-  if (!next) return false;
-  if (next.startsWith("you> ") || next.startsWith("error> ")) return false;
-  return isToolTranscriptLine(next);
+
+  // Look ahead past consecutive assistant duplicates (stream + tool-call carrier).
+  for (let i = index + 1; i < lines.length; i++) {
+    const next = lines[i];
+    if (!next.trim()) continue;
+    if (next.startsWith("you> ") || next.startsWith("error> ")) return false;
+    if (next.startsWith("assistant> ")) continue;
+    return isToolTranscriptLine(next);
+  }
+  return false;
 }
 
 function isToolTranscriptLine(line: string): boolean {

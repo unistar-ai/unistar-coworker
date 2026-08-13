@@ -81,9 +81,16 @@ export function formatDiffHtml(text: string): string {
       if (/^--- /.test(line)) return `<span class="diff-line diff-header diff-del">${esc}</span>`;
       if (/^\+\+\+ /.test(line)) return `<span class="diff-line diff-header diff-add">${esc}</span>`;
       if (/^@@.*@@/.test(line)) return `<span class="diff-line diff-hunk">${esc}</span>`;
-      if (/^\+/.test(line)) return `<span class="diff-line diff-add"><span class="diff-gutter">+</span>${esc.slice(1)}</span>`;
-      if (/^-/.test(line)) return `<span class="diff-line diff-del"><span class="diff-gutter">-</span>${esc.slice(1)}</span>`;
+      if (/^\+/.test(line))
+        return `<span class="diff-line diff-add"><span class="diff-gutter">+</span>${esc.slice(1)}</span>`;
+      if (/^-/.test(line))
+        return `<span class="diff-line diff-del"><span class="diff-gutter">-</span>${esc.slice(1)}</span>`;
       if (/^\\ No newline/.test(line)) return `<span class="diff-line diff-meta">${esc}</span>`;
+      // Context lines in unified diffs start with a leading space marker. Strip it
+      // the same way as +/- so the gutter doesn't leave a duplicate blank column.
+      if (/^ /.test(line)) {
+        return `<span class="diff-line diff-ctx"><span class="diff-gutter"> </span>${esc.slice(1)}</span>`;
+      }
       return `<span class="diff-line diff-ctx"><span class="diff-gutter"> </span>${esc}</span>`;
     })
     .join("\n");
@@ -298,18 +305,21 @@ function AskUserOutputView({
   body,
   outputKey,
   inline,
+  questionFromArgs,
 }: {
   body: string;
   outputKey: string;
   inline?: boolean;
+  questionFromArgs?: string | null;
 }) {
   const parsed = useMemo(() => parseAskUserBody(body), [body]);
+  const question = parsed.question || questionFromArgs?.trim() || undefined;
   return (
     <div className={`tool-ask-user-output${inline ? " is-inline" : ""}`} key={outputKey}>
-      {parsed.question && (
+      {question && (
         <div className="tool-ask-user-row">
           <span className="tool-ask-user-label">问题</span>
-          <span className="tool-ask-user-value">{parsed.question}</span>
+          <span className="tool-ask-user-value">{question}</span>
         </div>
       )}
       {parsed.options.length > 0 && (
@@ -327,6 +337,9 @@ function AskUserOutputView({
       )}
       {parsed.pending && !parsed.answer && (
         <div className="tool-ask-user-pending">等待你的回答…</div>
+      )}
+      {!parsed.pending && !parsed.answer && !question && (
+        <div className="tool-ask-user-pending">（无内容）</div>
       )}
     </div>
   );
@@ -424,6 +437,7 @@ export function ToolStepOutput({
   toolName,
   inline = false,
   preferMarkdown,
+  questionFromArgs,
 }: {
   output: string;
   outputKey: string;
@@ -431,6 +445,8 @@ export function ToolStepOutput({
   inline?: boolean;
   /** Override store preference (mainly for tests). */
   preferMarkdown?: boolean;
+  /** Fallback question when result body omits `Question:` (answered ask_user). */
+  questionFromArgs?: string | null;
 }) {
   const storeMarkdown = useChatUiStore((s) => s.toolMarkdown);
   const toolMarkdown = preferMarkdown ?? storeMarkdown;
@@ -441,7 +457,19 @@ export function ToolStepOutput({
   const kindLabel = transcriptKindLabel(prepared.parsed.kind);
 
   if (prepared.display === "ask_user") {
-    return <AskUserOutputView body={prepared.body} outputKey={outputKey} inline={inline} />;
+    return (
+      <AskUserOutputView
+        body={prepared.body}
+        outputKey={outputKey}
+        inline={inline}
+        questionFromArgs={
+          questionFromArgs ||
+          (typeof prepared.parsed.args?.question === "string"
+            ? prepared.parsed.args.question
+            : null)
+        }
+      />
+    );
   }
 
   if (prepared.display === "shell") {

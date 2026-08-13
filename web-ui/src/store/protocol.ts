@@ -111,6 +111,7 @@ export interface McpServerStatus {
   last_error: string | null;
   last_rpc_ms: number | null;
   prefix: string;
+  last_stderr?: string | null;
 }
 
 export interface LlmProfileOption {

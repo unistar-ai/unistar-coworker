@@ -552,9 +552,8 @@ export function buildApprovalPayloadBlocks(
       add("Arguments", JSON.stringify(omitReviewRaw(args), null, 2));
       break;
   }
-  if (args._review_raw != null && String(args._review_raw).trim()) {
-    add("Safety review raw", args._review_raw);
-  }
+  // `_review_raw` is shown once under Reason (see `withReviewRawFallback`),
+  // not as a duplicate payload block.
   if (blocks.length === 0) {
     add("Arguments", JSON.stringify(omitReviewRaw(args), null, 2));
   }
@@ -564,4 +563,24 @@ export function buildApprovalPayloadBlocks(
 function omitReviewRaw(args: Record<string, unknown>): Record<string, unknown> {
   const { _review_raw: _, ...rest } = args;
   return rest;
+}
+
+/** Prefer description marker; fall back to args `_review_raw` for older rows. */
+export function withReviewRawFallback(
+  parsed: ParsedApprovalDescription,
+  toolArgsJson: string | null,
+): ParsedApprovalDescription {
+  if (parsed.reviewRaw) return parsed;
+  const fromArgs = reviewRawFromArgs(toolArgsJson);
+  if (!fromArgs) return parsed;
+  return { ...parsed, reviewRaw: fromArgs };
+}
+
+function reviewRawFromArgs(toolArgsJson: string | null): string | null {
+  const info = parseApprovalArgs("tool", toolArgsJson);
+  if (!info || info.args == null || typeof info.args !== "object") return null;
+  const raw = (info.args as Record<string, unknown>)._review_raw;
+  if (raw == null) return null;
+  const text = String(raw).trim();
+  return text || null;
 }

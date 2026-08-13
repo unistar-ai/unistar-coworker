@@ -3,6 +3,8 @@ import {
   parseApprovalDescription,
   approvalReasonLines,
   classifyReasonDisplayItems,
+  buildApprovalPayloadBlocks,
+  withReviewRawFallback,
 } from "../tabs/approvals/parser";
 
 describe("parseApprovalDescription / approvalReasonLines", () => {
@@ -102,5 +104,27 @@ describe("parseApprovalDescription / approvalReasonLines", () => {
     expect(parsed.verdict).toBe("REJECT");
     expect(parsed.reviewRaw).toContain('"verdict":"APPROVE"');
     expect(approvalReasonLines(parsed).join(" ")).not.toContain("safety_review_raw");
+  });
+
+  it("does not put _review_raw into payload blocks (shown under Reason only)", () => {
+    const blocks = buildApprovalPayloadBlocks(
+      "bash_run",
+      JSON.stringify({
+        command: "echo hi",
+        _review_raw: "Decision policy: default APPROVE",
+      }),
+    );
+    expect(blocks.map((b) => b.label)).toEqual(["Command"]);
+    expect(blocks.some((b) => b.label === "Safety review raw")).toBe(false);
+  });
+
+  it("falls back to args _review_raw when description has no marker", () => {
+    const parsed = withReviewRawFallback(
+      parseApprovalDescription(
+        "Chat: bash_run — LLM safety review REJECT (HIGH_RISK_COMMAND: force push)",
+      ),
+      JSON.stringify({ command: "git push -f", _review_raw: "raw dump here" }),
+    );
+    expect(parsed.reviewRaw).toBe("raw dump here");
   });
 });

@@ -15,6 +15,25 @@ describe("Markdown", () => {
     expect(container.querySelector("pre")?.textContent).toContain("echo hello");
   });
 
+  it("does not nest an extra pre around CodeBlock (avoids double padding)", () => {
+    const md = "```bash\nRC_VERSION=x\nVERSION=y\n```";
+    const { container } = render(<Markdown>{md}</Markdown>);
+    expect(container.querySelectorAll("pre").length).toBe(1);
+    const block = container.querySelector(".md-code-block");
+    expect(block?.parentElement?.classList.contains("prose-chat")).toBe(true);
+    const text = container.querySelector(".md-code-block code")?.textContent ?? "";
+    expect(text.startsWith("RC_VERSION")).toBe(true);
+    expect(text.startsWith(" ")).toBe(false);
+  });
+
+  it("turn variant still keeps code flush (no leading space in content)", () => {
+    const md = "```bash\nRC_VERSION=x\n```";
+    const { container } = render(<Markdown variant="turn">{md}</Markdown>);
+    expect(container.querySelector(".prose-chat.prose-turn")).not.toBeNull();
+    const text = container.querySelector(".md-code-block code")?.textContent ?? "";
+    expect(text).toBe("RC_VERSION=x");
+  });
+
   it("renders inline code", () => {
     const { container } = render(<Markdown>{"use `x` here"}</Markdown>);
     const code = container.querySelector("code");

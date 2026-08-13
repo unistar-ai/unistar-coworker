@@ -1,4 +1,5 @@
 import { useStore } from "../../store/wsStore";
+import { useChatUiStore } from "../../store/chatUiStore";
 import { apiPost } from "../../lib/api";
 
 export default function ConfigTab() {
@@ -15,6 +16,8 @@ export default function ConfigTab() {
   const upgradeAvailable = useStore((s) => s.upgrade_available);
   const latestRelease = useStore((s) => s.latest_release);
   const releaseUrl = useStore((s) => s.release_url);
+  const enterToSend = useChatUiStore((s) => s.enterToSend);
+  const toggleEnterToSend = useChatUiStore((s) => s.toggleEnterToSend);
 
   const profileBusy = chatBusy || engineBusy;
   const activeProfile = llmProfile ?? "";
@@ -137,16 +140,29 @@ export default function ConfigTab() {
         </div>
       </div>
 
-      <div className="config-section">
+        <div className="config-section">
         <div className="config-section-title">Keyboard shortcuts</div>
         <div className="config-shortcuts">
           <ShortcutRow keys={["Ctrl/⌘", "1–4"]} desc="Switch to tab 1–4" />
           <ShortcutRow keys={["Ctrl/⌘", "K"]} desc="Open command palette" />
-          <ShortcutRow keys={["Enter"]} desc="Insert newline in chat input" />
-          <ShortcutRow keys={["Shift", "Enter"]} desc="Send chat message" />
+          <ShortcutRow
+            keys={enterToSend ? ["Enter"] : ["Shift", "Enter"]}
+            desc={enterToSend ? "Send chat message" : "Send chat message"}
+          />
+          <ShortcutRow
+            keys={enterToSend ? ["Shift", "Enter"] : ["Enter"]}
+            desc="Insert newline in chat input"
+          />
           <ShortcutRow keys={["Esc"]} desc="Cancel generation / close dialog / context drawer" />
-          <div className="config-muted config-llm-hint">
-            TUI uses Enter to send and Shift+Enter for newline (opposite of Web).
+          <div className="config-option-row">
+            <label className="config-toggle">
+              <input
+                type="checkbox"
+                checked={enterToSend}
+                onChange={toggleEnterToSend}
+              />
+              <span>Enter 发送（Shift+Enter 换行）— matches the TUI</span>
+            </label>
           </div>
         </div>
       </div>
