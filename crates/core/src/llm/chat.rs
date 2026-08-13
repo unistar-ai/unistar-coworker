@@ -40,6 +40,9 @@ pub struct ChatToolsTurn {
     /// Internal reasoning trace (`reasoning_content` / Ollama `thinking`), not the user reply.
     pub reasoning: String,
     pub tool_calls: Vec<LlmToolCall>,
+    /// Server-reported `(prompt_tokens, completion_tokens)` when the backend
+    /// honors `stream_options.include_usage`.
+    pub usage: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +267,8 @@ pub struct ChatStepOptions {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Shorter stream wall when only reasoning grows (0 = use client default / off).
     pub reasoning_only_warn_secs: u64,
+    /// Wall-clock cap for one streaming LLM step (0 = client default 90s).
+    pub stream_wall_secs: u64,
 }
 
 impl Default for ChatStepOptions {
@@ -272,6 +277,7 @@ impl Default for ChatStepOptions {
             compress_reasoning: true,
             cancel: None,
             reasoning_only_warn_secs: 0,
+            stream_wall_secs: 0,
         }
     }
 }
@@ -313,6 +319,7 @@ impl LlmClient {
                 tools,
                 options.cancel.clone(),
                 options.reasoning_only_warn_secs,
+                options.stream_wall_secs,
                 |content, thinking, tool_calls| {
                     if !thinking.is_empty() {
                         last_reasoning = thinking.to_string();
@@ -704,6 +711,7 @@ mod tests {
             content: "用 `-L 100` 获取所有结果，确保没有遗漏。".into(),
             reasoning: String::new(),
             tool_calls: Vec::new(),
+            usage: None,
         };
         assert!(agent_tools_turn_needs_retry(&turn, true));
         assert!(!agent_tools_turn_needs_retry(&turn, false));

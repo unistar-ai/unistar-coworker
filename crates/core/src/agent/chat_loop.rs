@@ -1285,6 +1285,7 @@ pub async fn run_chat_turn(
             compress_reasoning: config.chat.compress_reasoning,
             cancel: cancel.clone(),
             reasoning_only_warn_secs: config.chat.reasoning_only_warn_secs,
+            stream_wall_secs: config.chat.stream_wall_secs,
         };
         let outcome = match chat_llm_step_timeout(config.chat.llm_step_timeout_secs) {
             Some(timeout) => {

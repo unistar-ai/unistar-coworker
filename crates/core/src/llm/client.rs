@@ -531,6 +531,7 @@ Failed logs (this page only):\n{logs}"
         tools: &[serde_json::Value],
         cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         reasoning_only_warn_secs: u64,
+        stream_wall_secs: u64,
         mut on_buffer: F,
     ) -> Result<super::chat::ChatToolsTurn>
     where
@@ -599,6 +600,7 @@ Call tools to continue, or reply with a complete synthesis when the task is done
                     think_override,
                     cancel.clone(),
                     reasoning_only_warn_secs,
+                    stream_wall_secs,
                     &mut on_buffer,
                     // Seed from prior partial on transient retry (same turn).
                     if i > 0
@@ -658,6 +660,66 @@ Call tools to continue, or reply with a complete synthesis when the task is done
         think_override: Option<bool>,
         cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         reasoning_only_warn_secs: u64,
+        stream_wall_secs: u64,
+        on_buffer: &mut F,
+        seed: Option<&super::chat::ChatToolsTurn>,
+    ) -> Result<super::chat::ChatToolsTurn>
+    where
+        F: FnMut(&str, &str, &[super::chat::LlmToolCall]) + Send,
+    {
+        let started = std::time::Instant::now();
+        let est_prompt_tokens = super::request_log::estimate_prompt_tokens(messages);
+        let result = self
+            .chat_openai_with_tools_stream_inner(
+                messages,
+                tools,
+                num_predict,
+                think_override,
+                cancel,
+                reasoning_only_warn_secs,
+                stream_wall_secs,
+                on_buffer,
+                seed,
+            )
+            .await;
+        let (content_chars, reasoning_chars, tool_calls, usage) = match &result {
+            Ok(turn) => (
+                turn.content.len(),
+                turn.reasoning.len(),
+                turn.tool_calls.len(),
+                turn.usage,
+            ),
+            Err(_) => (0, 0, 0, None),
+        };
+        super::request_log::log_llm_request(&super::request_log::LlmRequestLog {
+            kind: "chat_tools",
+            model: self.cfg_snapshot().model,
+            duration_ms: started.elapsed().as_millis(),
+            ok: result.is_ok(),
+            error: result
+                .as_ref()
+                .err()
+                .map(|e| crate::agent::redact::redact_json_str(&e.to_string())),
+            est_prompt_tokens,
+            prompt_tokens: usage.map(|u| u.0),
+            completion_tokens: usage.map(|u| u.1),
+            content_chars,
+            reasoning_chars,
+            tool_calls,
+        });
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn chat_openai_with_tools_stream_inner<F>(
+        &self,
+        messages: &serde_json::Value,
+        tools: &[serde_json::Value],
+        num_predict: u32,
+        think_override: Option<bool>,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        reasoning_only_warn_secs: u64,
+        stream_wall_secs: u64,
         on_buffer: &mut F,
         seed: Option<&super::chat::ChatToolsTurn>,
     ) -> Result<super::chat::ChatToolsTurn>
@@ -671,6 +733,7 @@ Call tools to continue, or reply with a complete synthesis when the task is done
             "model": self.cfg_snapshot().model,
             "messages": messages,
             "stream": true,
+            "stream_options": { "include_usage": true },
             "temperature": 0,
             "max_tokens": num_predict,
             "tools": tools,
@@ -714,9 +777,14 @@ Call tools to continue, or reply with a complete synthesis when the task is done
             on_buffer(&content, &reasoning, &tool_calls);
         }
         let mut seeded_pending_restart = seed.is_some();
+        let mut usage: Option<(u32, u32)> = seed.and_then(|s| s.usage);
         let mut line_buf = String::new();
         let idle_timeout = std::time::Duration::from_secs(30);
-        let stream_wall_limit = std::time::Duration::from_secs(CHAT_STREAM_WALL_SECS);
+        let stream_wall_limit = std::time::Duration::from_secs(if stream_wall_secs == 0 {
+            CHAT_STREAM_WALL_SECS
+        } else {
+            stream_wall_secs
+        });
         let stream_started = std::time::Instant::now();
         let mut reasoning_only_since: Option<std::time::Instant> = None;
         let mut stop_stream = false;
@@ -783,6 +851,12 @@ Call tools to continue, or reply with a complete synthesis when the task is done
                 let v: serde_json::Value = serde_json::from_str(data).map_err(|e| {
                     CoworkerError::Other(anyhow::anyhow!("openai stream json: {e}; line={line}"))
                 })?;
+                if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+                    let (p, c) = super::request_log::parse_usage(u);
+                    if p.is_some() || c.is_some() {
+                        usage = Some((p.unwrap_or(0), c.unwrap_or(0)));
+                    }
+                }
                 let Some(delta) = v.pointer("/choices/0/delta") else {
                     continue;
                 };
@@ -852,6 +926,7 @@ Call tools to continue, or reply with a complete synthesis when the task is done
             content,
             reasoning,
             tool_calls,
+            usage,
         })
     }
 
@@ -1015,6 +1090,40 @@ No preamble or markdown fences.";
         num_predict: u32,
         think: Option<bool>,
     ) -> Result<String> {
+        let started = std::time::Instant::now();
+        let est_prompt_tokens = super::request_log::estimate_prompt_tokens(messages);
+        let result = self
+            .chat_plain_messages_inner(messages, num_predict, think)
+            .await;
+        let (content_chars, usage) = match &result {
+            Ok((text, usage)) => (text.len(), *usage),
+            Err(_) => (0, None),
+        };
+        super::request_log::log_llm_request(&super::request_log::LlmRequestLog {
+            kind: "chat_plain",
+            model: self.cfg_snapshot().model,
+            duration_ms: started.elapsed().as_millis(),
+            ok: result.is_ok(),
+            error: result
+                .as_ref()
+                .err()
+                .map(|e| crate::agent::redact::redact_json_str(&e.to_string())),
+            est_prompt_tokens,
+            prompt_tokens: usage.map(|u| u.0),
+            completion_tokens: usage.map(|u| u.1),
+            content_chars,
+            reasoning_chars: 0,
+            tool_calls: 0,
+        });
+        result.map(|(text, _)| text)
+    }
+
+    async fn chat_plain_messages_inner(
+        &self,
+        messages: &serde_json::Value,
+        num_predict: u32,
+        think: Option<bool>,
+    ) -> Result<(String, Option<(u32, u32)>)> {
         let url = openai_chat_completions_url(&self.cfg_snapshot().base_url);
         let mut body = serde_json::json!({
             "model": self.cfg_snapshot().model,
@@ -1026,7 +1135,12 @@ No preamble or markdown fences.";
         });
         apply_think_to_chat_body(&mut body, think);
         let v = self.post_json_with_retry(&url, &body).await?;
-        extract_openai_plain_content(&v)
+        let usage = v
+            .get("usage")
+            .map(super::request_log::parse_usage)
+            .filter(|(p, c)| p.is_some() || c.is_some())
+            .map(|(p, c)| (p.unwrap_or(0), c.unwrap_or(0)));
+        Ok((extract_openai_plain_content(&v)?, usage))
     }
 }
 
@@ -1065,6 +1179,11 @@ fn parse_openai_tools_turn(v: &serde_json::Value) -> Result<super::chat::ChatToo
         .unwrap_or_default();
     let reasoning = extract_openai_message_reasoning(msg);
     let content = extract_openai_visible_content(msg);
+    let usage = v
+        .get("usage")
+        .map(super::request_log::parse_usage)
+        .filter(|(p, c)| p.is_some() || c.is_some())
+        .map(|(p, c)| (p.unwrap_or(0), c.unwrap_or(0)));
     if content.trim().is_empty() && tool_calls.is_empty() && reasoning.trim().is_empty() {
         let finish = choice
             .get("finish_reason")
@@ -1082,6 +1201,7 @@ fn parse_openai_tools_turn(v: &serde_json::Value) -> Result<super::chat::ChatToo
         content,
         reasoning,
         tool_calls,
+        usage,
     })
 }
 

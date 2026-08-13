@@ -1,6 +1,7 @@
 pub mod chat;
 pub mod client;
 pub mod ollama;
+pub mod request_log;
 
 pub use chat::{ChatAgentAction, ChatStepOptions, LlmTurnMessage};
 pub use client::{

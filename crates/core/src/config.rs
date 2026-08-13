@@ -598,6 +598,9 @@ pub struct ChatConfig {
     /// stream after this many seconds (avoids waiting the full ~90s stream wall). 0 = off.
     #[serde(default = "default_chat_reasoning_only_warn_secs")]
     pub reasoning_only_warn_secs: u64,
+    /// Wall-clock cap for one streaming LLM step. 0 = default (90s).
+    #[serde(default = "default_chat_stream_wall_secs")]
+    pub stream_wall_secs: u64,
     #[serde(default = "default_chat_history_messages")]
     pub history_messages: u32,
     /// Max tokens for prior session turns in LLM context. 0 = auto (~40% of input budget).
@@ -818,6 +821,10 @@ fn default_chat_reasoning_only_warn_secs() -> u64 {
     30
 }
 
+fn default_chat_stream_wall_secs() -> u64 {
+    90
+}
+
 fn default_chat_history_messages() -> u32 {
     24
 }
@@ -834,6 +841,7 @@ impl Default for ChatConfig {
             max_duration_secs: default_chat_max_duration_secs(),
             llm_step_timeout_secs: default_chat_llm_step_timeout_secs(),
             reasoning_only_warn_secs: default_chat_reasoning_only_warn_secs(),
+            stream_wall_secs: default_chat_stream_wall_secs(),
             history_messages: default_chat_history_messages(),
             history_tokens: 0,
             compress_reasoning: true,
