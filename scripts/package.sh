@@ -161,53 +161,34 @@ build_binary() {
 assemble_tree() {
   log "assemble package tree at $WORKDIR (agent home: .coworker/)"
 
-  local config_backup=""
-  local existing_config
-  existing_config="$(find_existing_config)"
-  if [ -n "$existing_config" ]; then
-    config_backup="$(mktemp)"
-    cp "$existing_config" "$config_backup"
-  fi
-
-  # Preserve llm-profile sidecar next to the active config when present.
-  local profile_backup=""
-  local existing_profile=""
-  if [ -f "$AGENT_HOME/coworker.llm-profile" ]; then
-    existing_profile="$AGENT_HOME/coworker.llm-profile"
-  elif [ -f "$WORKDIR/coworker.llm-profile" ]; then
-    existing_profile="$WORKDIR/coworker.llm-profile"
-  fi
-  if [ -n "$existing_profile" ]; then
-    profile_backup="$(mktemp)"
-    cp "$existing_profile" "$profile_backup"
-  fi
-
-  local existing_data
-  existing_data="$(find_existing_data_dir)"
-  if [ -n "$existing_data" ]; then
-    rm -rf "$DATA_BACKUP"
-    mv "$existing_data" "$DATA_BACKUP"
-  fi
-
-  rm -rf "$WORKDIR"
-  mkdir -p "$AGENT_HOME"
+  mkdir -p "$WORKDIR" "$AGENT_HOME"
 
   cp "$BINARY" "$WORKDIR/unistar-coworker"
+
+  # Refresh shipped skills and template from repo (overwrite trees only).
+  rm -rf "$AGENT_HOME/skills" "$AGENT_HOME/template"
   cp -R "$COWORKER_DIR/skills" "$AGENT_HOME/skills"
   cp -R "$TEMPLATE" "$AGENT_HOME/template"
-  if [ -n "$config_backup" ] && [ -f "$config_backup" ]; then
-    cp "$config_backup" "$AGENT_HOME/coworker.yaml"
-    rm -f "$config_backup"
+
+  if [ -f "$AGENT_HOME/coworker.yaml" ]; then
     normalize_storage_path_in_config "$AGENT_HOME/coworker.yaml"
     skip "preserved existing coworker.yaml under .coworker/"
+  elif [ -f "$WORKDIR/coworker.yaml" ]; then
+    cp "$WORKDIR/coworker.yaml" "$AGENT_HOME/coworker.yaml"
+    normalize_storage_path_in_config "$AGENT_HOME/coworker.yaml"
+    skip "migrated legacy coworker.yaml into .coworker/"
   else
     cp "$TEMPLATE/coworker.yaml" "$AGENT_HOME/coworker.yaml"
   fi
-  if [ -n "$profile_backup" ] && [ -f "$profile_backup" ]; then
-    cp "$profile_backup" "$AGENT_HOME/coworker.llm-profile"
-    rm -f "$profile_backup"
+
+  if [ -f "$AGENT_HOME/coworker.llm-profile" ]; then
     skip "preserved coworker.llm-profile under .coworker/"
+  elif [ -f "$WORKDIR/coworker.llm-profile" ]; then
+    cp "$WORKDIR/coworker.llm-profile" "$AGENT_HOME/coworker.llm-profile"
+    skip "migrated legacy coworker.llm-profile into .coworker/"
   fi
+
+  # Refresh shipped docs only — leave other user files under .coworker/ intact.
   cp "$TEMPLATE/AGENTS.md" "$AGENT_HOME/AGENTS.md"
   cp "$REPO_ROOT/coworker.example.yaml" "$AGENT_HOME/"
   cp "$REPO_ROOT/coworker.minimal.yaml" "$AGENT_HOME/"
@@ -215,8 +196,11 @@ assemble_tree() {
   cp "$REPO_ROOT/QUICKSTART.md" "$AGENT_HOME/"
   cp "$REPO_ROOT/QUICKSTART_CN.md" "$AGENT_HOME/"
 
-  if [ -d "$DATA_BACKUP" ]; then
-    mv "$DATA_BACKUP" "$AGENT_HOME/data"
+  if [ -d "$AGENT_HOME/data" ]; then
+    skip "preserved existing .coworker/data/"
+  elif [ -d "$WORKDIR/data" ]; then
+    mv "$WORKDIR/data" "$AGENT_HOME/data"
+    skip "migrated legacy data/ into .coworker/data/"
   fi
 }
 
@@ -242,8 +226,6 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-
-# ── Main ──────────────────────────────────────────────────────────────────
 
 cd "$COWORKER_DIR"
 build_web_ui

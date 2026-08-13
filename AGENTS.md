@@ -6,7 +6,7 @@ Guidance for AI agents working in the **unistar-coworker** repository.
 
 unistar-coworker is a **local-first general agent** built for **local LLMs** (Ollama / OpenAI-compatible APIs). Rust runtime, ratatui TUI, optional Web UI.
 
-**Core loop:** **chat** drives an LLM with native tool calling — workspace tools (`read_file`, `grep`, `bash_run`, …), optional **MCP** federation, and CLI skills (`gh-cli`, `atlassian-cli`) when the user needs GitHub or Atlassian.
+**Core loop:** **chat** drives an LLM with native tool calling — workspace tools (`read_file`, `grep`, `bash_run`, …), optional **MCP** federation, and CLI skills (`gh-cli`, `atlassian-cli`, `slack-cli`) when the user needs GitHub, Atlassian, or Slack.
 
 **Design center:**
 
@@ -14,7 +14,7 @@ unistar-coworker is a **local-first general agent** built for **local LLMs** (Ol
 - **General agent** — coding, Q&A, and ops in `chat.workspace`; domain behavior comes from **skills** + **prompts**, not hard-coded product identity.
 - **Safety by default** — federated MCP mutating tools go through TUI/Web **approval** unless `chat.auto_approve_mutations` (or per-server `approval.mutating: auto`) is explicitly enabled. File/bash mutating paths use LLM safety review as today.
 
-**Not in scope:** hosted multi-tenant SaaS, silent auto-merge, replacing GitHub Actions or CI runners. GitHub/Atlassian ops go through **CLI skills** (`gh-cli` / `atlassian-cli` + `bash_run`), not in-process harness tools.
+**Not in scope:** hosted multi-tenant SaaS, silent auto-merge, replacing GitHub Actions or CI runners. GitHub/Atlassian/Slack ops go through **CLI skills** (`gh-cli` / `atlassian-cli` / `slack-cli` + `bash_run`), not in-process harness tools.
 
 Product boundaries and architecture: [README.md](./README.md), [README_CN.md](./README_CN.md).
 
@@ -81,12 +81,12 @@ Legacy JSON `action: reply | tool | approval` has been removed; chat uses native
 |-------|---------------|------|
 | **Third-party** | `mcp.servers[]` | [`crates/core/src/mcp/`](./crates/core/src/mcp/) — `McpPool`; `transport: stdio` (subprocess) or `http` (Streamable HTTP POST + JSON/SSE). |
 
-- GitHub: load **`gh-cli`**, then `bash_run` with `gh`. Atlassian: load **`atlassian-cli`**, then `bash_run` with `acli`. No in-process GitHub tool catalog.
+- GitHub: load **`gh-cli`**, then `bash_run` with `gh`. Atlassian: load **`atlassian-cli`**, then `bash_run` with `acli`. Slack: load **`slack-cli`**, then `bash_run` with `slack`. No in-process GitHub/Slack tool catalog.
 - Chat routes federated readonly MCP tools through `execute_readonly_tool` in [`chat_loop.rs`](./crates/core/src/agent/chat_loop.rs); mutating MCP tools are queued through `queue_mutating_approval` unless `chat.auto_approve_mutations` or per-server `approval.mutating: auto` applies.
 - Lazy mode: when `mcp.servers[]` is non-empty, `tool_list` / `tool_search` / `tool_describe` federate the MCP registry ([`crates/core/src/mcp/lazy_adapter.rs`](./crates/core/src/mcp/lazy_adapter.rs)).
 - TUI/Web Config shows per-server `mcp[id]` status from `AppState.mcp_servers`.
 
-For **Slack/filesystem/etc.**, add an MCP server entry under `mcp.servers[]`. Do not add native GitHub tools — extend **`gh-cli`** skill guidance instead.
+For **filesystem/etc.**, add an MCP server entry under `mcp.servers[]`. Prefer **`slack-cli`** + `bash_run` for Slack Web API / app platform when the Slack CLI is installed. Do not add native GitHub tools — extend **`gh-cli`** skill guidance instead.
 
 ---
 
@@ -205,7 +205,7 @@ When adding a chat tool, update: `tool_catalog.rs` `TOOLS` table, dispatch, and 
 | **`CLAUDE.md`** | Claude Code | Entry point; points here, avoids duplicating content |
 | **`.cursor/rules/`** | Cursor IDE | e.g. `conventional-commits.mdc` |
 | **`.claude/rules/`** | Claude Code | e.g. `conventional-commits.md` (same policies) |
-| **`skills/`** | unistar-coworker runtime | Chat skills — not IDE configuration. CLI gates: **`gh-cli`** before `gh`, **`atlassian-cli`** before `acli` (bash_run harness nudges). |
+| **`skills/`** | unistar-coworker runtime | Chat skills — not IDE configuration. CLI gates: **`gh-cli`** before `gh`, **`atlassian-cli`** before `acli`, **`slack-cli`** before `slack` (bash_run harness nudges). |
 
 Personal overrides: `.cursor/settings.json` and `.claude/settings.local.json` are gitignored.
 
@@ -213,4 +213,4 @@ Personal overrides: `.cursor/settings.json` and `.claude/settings.local.json` ar
 
 ## Related repos
 
-- Optional sibling projects may exist for other Unistar tooling; coworker GitHub/Atlassian ops are **`gh-cli`** / **`atlassian-cli`** skills only.
+- Optional sibling projects may exist for other Unistar tooling; coworker GitHub/Atlassian/Slack ops are **`gh-cli`** / **`atlassian-cli`** / **`slack-cli`** skills only.

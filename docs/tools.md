@@ -14,8 +14,9 @@ Tool definitions for chat live in **[`crates/core/src/agent/tool_catalog.rs`](..
 |--------|-------|-----|
 | GitHub | `gh-cli` | `bash_run` + `gh` |
 | Atlassian | `atlassian-cli` | `bash_run` + `acli` |
+| Slack | `slack-cli` | `bash_run` + `slack` |
 
-Load the skill with `skill_load` before running the CLI; harness nudges enforce this for `gh` / `acli`.
+Load the skill with `skill_load` before running the CLI; harness nudges enforce this for `gh` / `acli` / `slack`.
 
 ## Large tool outputs
 
@@ -26,4 +27,4 @@ The LLM sees a head/tail preview plus the logical path and should use
 
 ## Skills
 
-Author skills under `skills/<name>/SKILL.md`. Frontmatter fields: `name`, `description`, optional `always`, `intent_*`, `tools` (warm native/MCP schemas). See existing skills (`general-agent-tone`, `code-edit`, `gh-cli`, `atlassian-cli`) for patterns.
+Author skills under `skills/<name>/SKILL.md`. Frontmatter fields: `name`, `description`, optional `always`, `intent_*`, `tools` (warm native/MCP schemas). See existing skills (`general-agent-tone`, `code-edit`, `gh-cli`, `atlassian-cli`, `slack-cli`) for patterns.

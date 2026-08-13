@@ -47,7 +47,7 @@ Use named `llm:` entries and `llm_profile` (Web Config or RPC `switch_profile`):
 ## Skills and tone
 
 - **`general-agent-tone`** — always-on default style (tool-grounded, concise).
-- **`gh-cli`** — load before `bash_run` with `gh`; **`atlassian-cli`** before `acli`.
+- **`gh-cli`** — load before `bash_run` with `gh`; **`atlassian-cli`** before `acli`; **`slack-cli`** before `slack`.
 
 ## Verify setup
 

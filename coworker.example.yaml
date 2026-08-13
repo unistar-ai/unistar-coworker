@@ -54,7 +54,6 @@ chat:
 # mcp:
 #   defaults:
 #     timeout_secs: 120
-#     lazy: true
 #     startup: on_demand
 #   servers:
 #     - id: slack

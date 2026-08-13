@@ -12,7 +12,6 @@ See also: [`coworker.example.yaml`](../coworker.example.yaml), README § [MCP fe
 mcp:
   defaults:
     timeout_secs: 120
-    lazy: true
     startup: on_demand   # on_demand | eager | disabled
   servers:
     - id: my-server
@@ -129,7 +128,8 @@ Default for 25B+ local models. The agent discovers tools via:
 - `skill_load` — from **Available skills** in the system prompt
 - `tool_search` / `tool_list_category` / `tool_describe` / `tool_call`
 
-Set `mcp.defaults.lazy: true` to avoid loading every schema at session start.
+`mcp.defaults.startup: on_demand` (default) connects an MCP server lazily on
+first use, so nothing is warmed up at session start.
 
 For VRAM-tight setups, use `chat.tool_mode: lazy` explicitly.
 
