@@ -139,22 +139,23 @@ impl LlmClient {
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(120))
                 .build()
-                .expect("reqwest client"),
+                .unwrap_or_else(|_| reqwest::Client::new()),
             http_stream: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(600))
                 .build()
-                .expect("reqwest stream client"),
+                .unwrap_or_else(|_| reqwest::Client::new()),
             concurrency: Arc::new(Semaphore::new(permits)),
         }
     }
 
     pub fn reconfigure(&self, cfg: LlmConfig, online: bool) {
-        *self.cfg.write().expect("llm cfg lock") = cfg;
+        // Tolerate a poisoned lock (a panicking writer must not wedge the agent).
+        *self.cfg.write().unwrap_or_else(|e| e.into_inner()) = cfg;
         self.online.store(online, Ordering::Release);
     }
 
     fn cfg_snapshot(&self) -> LlmConfig {
-        self.cfg.read().expect("llm cfg lock").clone()
+        self.cfg.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn is_online(&self) -> bool {
@@ -587,10 +588,12 @@ Call tools to continue, or reply with a complete synthesis when the task is done
                     "Your last turn was incomplete. Call tool(s) or reply with a complete answer."
                         .to_string()
                 };
-                msgs.as_array_mut().unwrap().push(serde_json::json!({
-                    "role": "user",
-                    "content": nudge,
-                }));
+                if let Some(arr) = msgs.as_array_mut() {
+                    arr.push(serde_json::json!({
+                        "role": "user",
+                        "content": nudge,
+                    }));
+                }
             }
             let turn = match self
                 .chat_openai_with_tools_stream(
@@ -1553,7 +1556,9 @@ fn classify_response_schema() -> serde_json::Value {
 
 /// OpenAI-compatible APIs: JSON mode via `response_format` (portable across DeepSeek, vLLM, OpenAI).
 fn apply_openai_json_mode(body: &mut serde_json::Value) {
-    let obj = body.as_object_mut().expect("request body object");
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
     obj.remove("format");
     obj.insert(
         "response_format".into(),

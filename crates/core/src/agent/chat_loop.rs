@@ -220,7 +220,8 @@ pub async fn run_chat_turn(
     let session_id = session.id;
     let (history, turn_user_id) = if is_regenerate {
         let all = store.list_chat_messages(&session.id, usize::MAX).await?;
-        let target_id = regenerate_from.expect("regenerate_from set");
+        let target_id = regenerate_from
+            .ok_or_else(|| CoworkerError::Workflow("regenerate_from missing".into()))?;
         let target = all
             .iter()
             .find(|m| m.id == target_id)
