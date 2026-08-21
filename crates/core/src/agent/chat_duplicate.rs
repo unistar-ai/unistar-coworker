@@ -596,8 +596,8 @@ mod tests {
 
     #[test]
     fn tool_transcript_matches_prior_args() {
-        let args = json!({"name": "pr-review"});
-        let content = format_tool_context_message("skill_load", &args, true, "### pr-review\nbody");
+        let args = json!({"name": "gh-cli"});
+        let content = format_tool_context_message("skill_load", &args, true, "### gh-cli\nbody");
         assert!(tool_transcript_matches_args(
             &content,
             &args,

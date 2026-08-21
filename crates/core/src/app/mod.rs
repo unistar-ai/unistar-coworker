@@ -1391,11 +1391,11 @@ diff --git a/x.go b/x.go\n\
             id: Uuid::new_v4(),
             session_id: Uuid::new_v4(),
             role: ChatRole::Tool,
-            content: "tool_result(skill_load):\nargs: {\"name\":\"pr-review\"}\n\n### pr-review"
+            content: "tool_result(skill_load):\nargs: {\"name\":\"gh-cli\"}\n\n### gh-cli"
                 .into(),
             ts: Utc::now(),
             tool_name: Some("skill_load".into()),
-            tool_calls_json: Some(r#"{"name":"pr-review"}"#.into()),
+            tool_calls_json: Some(r#"{"name":"gh-cli"}"#.into()),
             tool_call_id: None,
             reasoning_original: None,
             parent_message_id: None,
@@ -1403,11 +1403,11 @@ diff --git a/x.go b/x.go\n\
         };
         assert_eq!(
             chat_message_display_line(&msg),
-            "  ✓ skill_load(name=pr-review)"
+            "  ✓ skill_load(name=gh-cli)"
         );
         assert_eq!(
             chat_tool_start_display_line(&msg),
-            "  → skill_load(name=pr-review)"
+            "  → skill_load(name=gh-cli)"
         );
     }
 

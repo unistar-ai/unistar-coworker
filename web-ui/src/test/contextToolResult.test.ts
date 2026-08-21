@@ -7,17 +7,17 @@ import {
 describe("parseContextToolTranscript", () => {
   it("parses tool_result with args and body", () => {
     const content = `tool_result(skill_load):
-args: {"name":"pr-review"}
+args: {"name":"gh-cli"}
 
-### pr-review
+### gh-cli
 Skill body here`;
     const p = parseContextToolTranscript(content);
     expect(p.kind).toBe("result");
     expect(p.toolName).toBe("skill_load");
     expect(p.ok).toBe(true);
-    expect(p.args).toEqual({ name: "pr-review" });
-    expect(p.argsPretty).toContain('"name": "pr-review"');
-    expect(p.body).toContain("### pr-review");
+    expect(p.args).toEqual({ name: "gh-cli" });
+    expect(p.argsPretty).toContain('"name": "gh-cli"');
+    expect(p.body).toContain("### gh-cli");
     expect(p.body).toContain("Skill body here");
   });
 

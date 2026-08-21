@@ -2505,7 +2505,7 @@ mod tests {
                         "type": "function",
                         "function": {
                             "name": "skill_load",
-                            "arguments": "{\"name\": \"pr-review\"}"
+                            "arguments": "{\"name\": \"gh-cli\"}"
                         }
                     }]
                 },
@@ -2557,13 +2557,13 @@ mod tests {
             &mut acc,
             &[serde_json::json!({
                 "index": 0,
-                "function": { "arguments": "me\": \"pr-review\"}" }
+                "function": { "arguments": "me\": \"gh-cli\"}" }
             })],
         );
         let calls = parse_accumulated_openai_tool_calls(&acc);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "skill_load");
-        assert_eq!(calls[0].arguments["name"], "pr-review");
+        assert_eq!(calls[0].arguments["name"], "gh-cli");
     }
 
     #[test]

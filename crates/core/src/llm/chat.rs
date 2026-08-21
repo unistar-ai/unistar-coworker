@@ -590,14 +590,14 @@ mod tests {
             vec![LlmToolCall {
                 id: "call_1".into(),
                 name: "skill_load".into(),
-                arguments: serde_json::json!({"name": "pr-review"}),
+                arguments: serde_json::json!({"name": "gh-cli"}),
             }],
         )];
         let v = llm_messages_to_openai_api_value(&msgs);
         let args = v[0]["tool_calls"][0]["function"]["arguments"]
             .as_str()
             .unwrap();
-        assert_eq!(args, r#"{"name":"pr-review"}"#);
+        assert_eq!(args, r#"{"name":"gh-cli"}"#);
     }
 
     #[test]

@@ -301,11 +301,11 @@ pub async fn build_message_focus_lines(
     let mut lines = Vec::new();
     if let Some((repo, pr)) = extract_github_pr_link(user_message) {
         lines.push(format!(
-            "GitHub PR linked: {repo}#{pr} — if `pr-review` is not loaded yet, skill_load it; then pr_get_overview(repo=\"{repo}\", pr_number={pr})"
+            "GitHub PR linked: {repo}#{pr} — if `gh-cli` is not loaded yet, skill_load it; then use bash_run: gh pr view {pr} -R {repo} (or gh pr diff {pr} -R {repo})"
         ));
     } else if message_looks_like_pr_task(user_message) {
         lines.push(
-            "PR task — skill_load `pr-review` if not already loaded, then harness pr_get_* tools (not web_fetch)".into(),
+            "PR task — skill_load `gh-cli` if not already loaded, then `gh` via bash_run (not web_fetch)".into(),
         );
     }
     if lower.contains("test") || lower.contains("cargo") || lower.contains("npm") {

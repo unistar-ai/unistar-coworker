@@ -1431,7 +1431,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                     LlmToolCall {
                         id: "call_a".into(),
                         name: "skill_load".into(),
-                        arguments: serde_json::json!({"name": "pr-review"}),
+                        arguments: serde_json::json!({"name": "gh-cli"}),
                     },
                     LlmToolCall {
                         id: "call_b".into(),
@@ -1445,7 +1445,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                 "skill_load",
                 format_tool_context_message(
                     "skill_load",
-                    &serde_json::json!({"name": "pr-review"}),
+                    &serde_json::json!({"name": "gh-cli"}),
                     true,
                     &("skill body ".to_string() + &"y".repeat(1500)),
                 ),
