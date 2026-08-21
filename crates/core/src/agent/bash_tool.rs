@@ -326,8 +326,14 @@ pub fn parse_bash_review_response_for_tool(
     content: &str,
     tool_name: &str,
 ) -> Result<BashCommandReview> {
-    for candidate in review_json_candidates(content) {
-        if let Ok(review) = serde_json::from_str::<BashCommandReview>(&candidate) {
+    let mut candidates = review_json_candidates(content);
+    for derived in derive_review_candidates_from_arrays(content) {
+        if !candidates.contains(&derived) {
+            candidates.push(derived);
+        }
+    }
+    for candidate in &candidates {
+        if let Ok(review) = serde_json::from_str::<BashCommandReview>(candidate) {
             return Ok(review);
         }
     }
@@ -383,14 +389,46 @@ pub fn review_gate_unparseable_as_reject(raw: &str) -> BashCommandReview {
         fragment = %truncate_chars(raw.trim(), 500),
         "review gate unparseable; escalating as REJECT (raw retained for approval UI)"
     );
-    BashCommandReview {
+    let review = BashCommandReview {
         verdict: "REJECT".into(),
         reason_code: "RISK_FOUND".into(),
         critical_issues: issues,
         suggestions,
         raw_output: None,
+    };
+    if review_raw_is_diagnostic(raw) {
+        review.with_raw_output(raw)
+    } else {
+        review
     }
-    .with_raw_output(raw)
+}
+
+/// Raw dumps only help the approval UI when they carry diagnostic signal.
+/// Degenerate model output — bare numbers (`[1]`, `[1.0, 0.0, …]`), empty arrays,
+/// scalars — and echoes of our own review request (`[{"role":"user",…}]`) are
+/// noise: showing them as "Safety review raw" tells the reviewer nothing (and the
+/// echo leaks our internal prompt back into the UI).
+fn review_raw_is_diagnostic(raw: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
+        return true; // prose / broken JSON — exactly what the raw view is for
+    };
+    match v {
+        serde_json::Value::Array(items) => {
+            if items.is_empty() || items.iter().all(|i| i.is_number()) {
+                return false;
+            }
+            let echoed_request = items.iter().all(|i| {
+                i.as_object()
+                    .map(|o| !o.is_empty() && o.keys().all(|k| k == "role" || k == "content"))
+                    .unwrap_or(false)
+            });
+            !echoed_request
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            false
+        }
+        _ => true,
+    }
 }
 
 /// Best-effort recovery when the model embeds unescaped quotes/`{` inside code_snippet.
@@ -674,6 +712,53 @@ fn review_json_candidates(content: &str) -> Vec<String> {
 
 fn json_object_looks_like_review(obj: &str) -> bool {
     obj.to_ascii_lowercase().contains("\"verdict\"")
+}
+
+/// Small local models sometimes answer with a JSON **array** instead of the
+/// schema's object. Recover well-formed envelopes (exact JSON → exact transform,
+/// no regex guessing, so salvaged APPROVEs stay trustworthy):
+///
+/// - kv-pair envelope: `[{"key":"verdict","value":"APPROVE"}, ...]` → object
+/// - Anthropic-style parts: `[{"type":"text","text":"…"}, …]` → concatenated text
+///   (which may itself contain a clean review object)
+fn derive_review_candidates_from_arrays(content: &str) -> Vec<String> {
+    let trimmed = content.trim();
+    if !trimmed.starts_with('[') {
+        return Vec::new();
+    }
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(trimmed)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+
+    let kv_envelope = !items.is_empty()
+        && items.iter().all(|i| {
+            i.get("key").and_then(|k| k.as_str()).is_some() && i.get("value").is_some()
+        });
+    if kv_envelope {
+        let mut map = serde_json::Map::new();
+        for item in &items {
+            if let (Some(k), Some(v)) = (item.get("key").and_then(|k| k.as_str()), item.get("value"))
+            {
+                map.insert(k.to_string(), v.clone());
+            }
+        }
+        if map.contains_key("verdict") {
+            out.push(serde_json::Value::Object(map).to_string());
+        }
+    }
+
+    let joined_text: String = items
+        .iter()
+        .filter(|i| i.get("type").and_then(|t| t.as_str()) == Some("text"))
+        .filter_map(|i| i.get("text").and_then(|t| t.as_str()))
+        .collect();
+    if !joined_text.trim().is_empty() {
+        out.extend(review_json_candidates(&joined_text));
+    }
+
+    out
 }
 
 /// All ` ```json ` / ` ``` ` fenced blocks in the text (not only when the reply starts with a fence).
@@ -1106,6 +1191,61 @@ Looks safe."#;
         let desc = &review.critical_issues[0].description;
         assert!(!desc.contains("Fragment:"));
         assert!(!desc.contains('{'));
+    }
+
+    #[test]
+    fn kv_pair_array_envelope_recovers_verdict() {
+        // Observed from small local models in JSON mode: key/value pair array
+        // instead of the schema object.
+        let raw = r#"[{"key": "verdict", "value": "APPROVE"}, {"key": "reason_code", "value": "SUCCESS"}, {"key": "critical_issues", "value": []}, {"key": "suggestions", "value": []}]"#;
+        let review = parse_bash_review_response_for_tool(raw, BASH_RUN_TOOL).unwrap();
+        assert!(review.is_approved());
+    }
+
+    #[test]
+    fn kv_pair_array_without_verdict_is_not_recovered() {
+        let raw = r#"[{"key": "KAG-9421", "value": "Story"}]"#;
+        assert!(parse_bash_review_response_for_tool(raw, BASH_RUN_TOOL).is_err());
+    }
+
+    #[test]
+    fn text_parts_array_recovers_embedded_json() {
+        // Anthropic-style content parts emitted as text by the server.
+        let raw = r#"[{"type": "text", "text": "Analysis done.\n{\"verdict\":\"REJECT\",\"reason_code\":\"RISK_FOUND\",\"critical_issues\":[{\"line_number\":1,\"code_snippet\":\"rm -rf /\",\"risk_type\":\"HIGH_RISK_COMMAND\",\"description\":\"root delete\"}],\"suggestions\":[]}"}]"#;
+        let review = parse_bash_review_response_for_tool(raw, BASH_RUN_TOOL).unwrap();
+        assert!(!review.is_approved());
+        assert_eq!(review.critical_issues[0].risk_type, "HIGH_RISK_COMMAND");
+    }
+
+    #[test]
+    fn degenerate_junk_raw_is_not_retained() {
+        for junk in ["[1]", "[]", "[1.0]", "[2025.09]", "[ 1.0, 0.0, 0.0 ]", "42"] {
+            let review = review_gate_unparseable_as_reject(junk);
+            assert!(!review.is_approved());
+            assert!(review_is_unparseable_meta(&review));
+            assert_eq!(review.raw_output, None, "junk raw must not reach UI: {junk}");
+        }
+    }
+
+    #[test]
+    fn request_echo_raw_is_not_retained() {
+        // Model echoed our request messages back instead of answering.
+        let echo = r##"[ { "role": "user", "content": "# Role\n\n你是 bash_run 安全审查器…" } ]"##;
+        let review = review_gate_unparseable_as_reject(echo);
+        assert!(!review.is_approved());
+        assert_eq!(review.raw_output, None);
+
+        let echo_no_role = r##"[{"content": "# Role\n\n你是 bash_run 安全审查器…"}]"##;
+        let review = review_gate_unparseable_as_reject(echo_no_role);
+        assert_eq!(review.raw_output, None);
+    }
+
+    #[test]
+    fn diagnostic_raw_is_still_retained() {
+        // Issue-array raw keeps helping the approval UI.
+        let raw = r#"[{"line_number": 1, "code_snippet": "gh pr diff 1 | sed -n '1,9p'", "risk_type": "SECURITY_VULNERABILITY", "description": "x"}]"#;
+        let review = review_gate_unparseable_as_reject(raw);
+        assert!(review.raw_output.is_some());
     }
 
     #[test]
